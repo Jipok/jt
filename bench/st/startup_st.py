@@ -9,6 +9,40 @@ import time
 from metrics import cpu,pss_kib
 
 
+def newterm(args,lib,creds,env):
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from keyboard_apps_st import wait_for
+    if not os.getenv('BENCH_SERVER'):raise RuntimeError('needs an isolated display')
+    with TemporaryDirectory(dir=env['HOME']) as tmp:
+        root=Path(tmp);work=root/'\u043f\u0430\u043f\u043a\u0430 \u0441 \u043f\u0440\u043e\u0431\u0435\u043b\u043e\u043c';work.mkdir()
+        shell=root/'shell';shell.write_text('#!/bin/sh\npwd -P > "$TESTDIR/cwd-$PPID"\nexec /bin/sh\n');shell.chmod(0o755)
+        if creds:os.chown(root,creds['user'],creds['group'])
+        opts=dict(env,SHELL=str(shell),TESTDIR=tmp,WORK=str(work))
+        p=sp.Popen([args.binary,'-e','sh','-c','cd "$WORK" && touch "$TESTDIR/ready" && read hold'],env=opts,**creds)
+        children=set()
+        try:
+            wait_for(lib.mapped,'no initial window');wait_for((root/'ready').exists,'no initial cwd')
+            def launch():
+                lib.key_focus(1)
+                for name,down in [('Super_L',1),('Shift_L',1),('Return',1),('Return',0),('Shift_L',0),('Super_L',0)]:lib.key_state(name.encode(),down)
+                wait_for(lambda:any(f.stat().st_size for f in root.glob('cwd-*')),'no fresh shell')
+                record=next(root.glob('cwd-*'));pid=int(record.name[4:]);children.add(pid)
+                assert record.read_text().rstrip('\n')==str(work) and Path(f'/proc/{pid}/exe').samefile(args.binary)
+                record.unlink();return pid
+            child=launch();os.kill(child,15)
+            wait_for(lambda:not Path(f'/proc/{child}').exists(),'second window was not reaped');children.remove(child)
+            assert p.poll() is None
+            child=launch();p.terminate();p.wait(2)
+            assert os.getsid(child)==child and Path(f'/proc/{child}/exe').samefile(args.binary)
+            return dict(local_cwd=True,independent=True)
+        finally:
+            for pid in children:
+                try:os.kill(pid,15)
+                except ProcessLookupError:pass
+            if p.poll() is None:p.terminate();p.wait(2)
+
+
 def measure(args,lib,creds,env):
     # A shell builtin prints a known marker and blocks on the PTY (no Python startup).
     sgr={'regular':0,'bold':1,'italic':3,'bolditalic':'1;3'}[args.startup_style]

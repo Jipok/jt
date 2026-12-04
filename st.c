@@ -780,28 +780,44 @@ execsh(char *cmd, char **args)
 	_exit(1);
 }
 
+#ifdef __linux__
+void
+newterm(const Arg *unused)
+{
+	char path[64];
+	snprintf(path, sizeof path, "/proc/%ld/cwd", (long)pid);
+	int dir = open(path, O_DIRECTORY|O_PATH|O_CLOEXEC);
+	if (dir < 0) {
+		perror("st: opening terminal working directory");
+		return;
+	}
+	switch (fork()) {
+	case -1:
+		perror("st: forking terminal");
+		break;
+	case 0:
+		close(cmdfd);
+		if (iofd > 2) close(iofd);
+		if (setsid() >= 0 && fchdir(dir) == 0)
+			execl("/proc/self/exe", "st", (char *)NULL);
+		perror("st: starting terminal");
+		_exit(1);
+	}
+	close(dir);
+}
+#endif
+
 void
 sigchld(int a)
 {
-	int stat, olderrno;
+	int stat, olderrno = errno;
 	pid_t p;
 
-	olderrno = errno;
-	do {
-		p = waitpid(pid, &stat, WNOHANG);
-	} while (p < 0 && errno == EINTR);
-
-	if (p < 0)
-		_exit(1);
-
-	if (pid != p) {
-		errno = olderrno;
-		return;
-	}
-
-	if ((WIFEXITED(stat) && WEXITSTATUS(stat)) || WIFSIGNALED(stat))
-		_exit(1);
-	_exit(0);
+	/* Reap independent windows too, but only our PTY child ends this one. */
+	while ((p = waitpid(-1, &stat, WNOHANG)) > 0 || (p < 0 && errno == EINTR))
+		if (p == pid)
+			_exit(WIFEXITED(stat) && WEXITSTATUS(stat) == 0 ? 0 : 1);
+	errno = olderrno;
 }
 
 int

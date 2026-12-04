@@ -138,7 +138,7 @@ if __name__=='__main__':
     elif scene.startswith('bulk-'):
         from bulk_st import child
         child(sock,scene=='bulk-input',cols,rows)
-    elif scene in ('sync','underline-ink','overhang','cursor-blink'):
+    elif scene in ('sync','underline-ink','overhang','cursor-blink','hex-inline','cursor-contrast'):
         from sync_st import child
         child(sock)
     elif scene=='file-drop':

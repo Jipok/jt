@@ -137,8 +137,6 @@ typedef struct {
 	int width;
 	int ascent;
 	int descent;
-	int badslant;
-	int badweight;
 	short lbearing;
 	short rbearing;
 	XftFont *match;
@@ -226,6 +224,7 @@ static void (*handler[LASTEvent])(XEvent *) = {
 
 /* Globals */
 static DC dc;
+static struct { char label[8]; unsigned char owned[256]; } hex;
 /* One idle deadline for the text and cursor visible in the last frame. */
 static struct { double due; int text, cursor, cursoroff; } blink;
 typedef struct {
@@ -1097,13 +1096,9 @@ xloadfont(Font *f, FcPattern *pattern)
 
 	if ((XftPatternGetInteger(pattern, "slant", 0, &wantattr) ==
 	    XftResultMatch)) {
-		/*
-		 * Check if xft was unable to find a font with the appropriate
-		 * slant but gave us one anyway. Try to mitigate.
-		 */
+		/* Report substitutions without changing the requested ink. */
 		if ((XftPatternGetInteger(f->match->pattern, "slant", 0,
 		    &haveattr) != XftResultMatch) || haveattr < wantattr) {
-			f->badslant = 1;
 			fputs("font slant does not match\n", stderr);
 		}
 	}
@@ -1112,7 +1107,6 @@ xloadfont(Font *f, FcPattern *pattern)
 	    XftResultMatch)) {
 		if ((XftPatternGetInteger(f->match->pattern, "weight", 0,
 		    &haveattr) != XftResultMatch) || haveattr != wantattr) {
-			f->badweight = 1;
 			fputs("font weight does not match\n", stderr);
 		}
 	}
@@ -1292,10 +1286,8 @@ int
 xinit(int cols, int rows)
 {
 	XGCValues gcvalues;
-	Cursor cursor;
 	Window parent, root;
 	pid_t thispid = getpid();
-	XColor xmousefg, xmousebg;
 
 	if (!(xw.dpy = XOpenDisplay(NULL)))
 		die("can't open display\n");
@@ -1340,13 +1332,15 @@ xinit(int cols, int rows)
 		| ExposureMask | VisibilityChangeMask | StructureNotifyMask
 		| ButtonMotionMask | ButtonPressMask | ButtonReleaseMask;
 	xw.attrs.colormap = xw.cmap;
+	xw.attrs.cursor = XCreateFontCursor(xw.dpy, mouseshape);
 
 	if (!(opt_embed && (parent = strtol(opt_embed, NULL, 0))))
 		parent = root;
 	XMoveResizeWindow(xw.dpy, xw.win, xw.l, xw.t, win.w, win.h);
 	XChangeWindowAttributes(xw.dpy, xw.win,
-			CWBackPixel | CWBorderPixel | CWBitGravity | CWEventMask | CWColormap,
+			CWBackPixel | CWBorderPixel | CWBitGravity | CWEventMask | CWColormap | CWCursor,
 			&xw.attrs);
+	XFreeCursor(xw.dpy, xw.attrs.cursor);
 	if (parent != root)
 		XReparentWindow(xw.dpy, xw.win, parent, xw.l, xw.t);
 
@@ -1365,24 +1359,6 @@ xinit(int cols, int rows)
 
 	/* Xft rendering context */
 	xw.draw = XftDrawCreate(xw.dpy, xw.buf, xw.vis, xw.cmap);
-
-	/* white cursor, black outline */
-	cursor = XCreateFontCursor(xw.dpy, mouseshape);
-	XDefineCursor(xw.dpy, xw.win, cursor);
-
-	if (XParseColor(xw.dpy, xw.cmap, colorname[mousefg], &xmousefg) == 0) {
-		xmousefg.red   = 0xffff;
-		xmousefg.green = 0xffff;
-		xmousefg.blue  = 0xffff;
-	}
-
-	if (XParseColor(xw.dpy, xw.cmap, colorname[mousebg], &xmousebg) == 0) {
-		xmousebg.red   = 0x0000;
-		xmousebg.green = 0x0000;
-		xmousebg.blue  = 0x0000;
-	}
-
-	XRecolorCursor(xw.dpy, cursor, &xmousefg, &xmousebg);
 
 	dndinit(xw.dpy, xw.win);
 	xw.xembed = XInternAtom(xw.dpy, "_XEMBED", False);
@@ -1792,87 +1768,40 @@ xrgb(uint32_t c)
 	return (XRenderColor){TRUERED(c), TRUEGREEN(c), TRUEBLUE(c), 0xffff};
 }
 
+/* Resolve a source color before SGR 7/selection swaps the two roles.
+ * A cursor contrast check needs only its RGB, not an allocated Xft color. */
+static XRenderColor
+cellcolor(Glyph g, int fore, Color *out)
+{
+	uint32_t c = fore ? g.fg : g.bg;
+	int invert = IS_SET(MODE_REVERSE), faint = fore && (g.mode & ATTR_BOLD_FAINT) == ATTR_FAINT;
+	if (invert && c == (fore ? defaultfg : defaultbg)) {
+		c = fore ? defaultbg : defaultfg;
+		invert = 0;
+	}
+	XRenderColor v = IS_TRUECOL(c) ? xrgb(c) : dc.col[c].color;
+	if (invert) { v.red = ~v.red; v.green = ~v.green; v.blue = ~v.blue; }
+	if (faint) { v.red /= 2; v.green /= 2; v.blue /= 2; }
+	if (out) {
+		if (!invert && !faint && !IS_TRUECOL(c)) *out = dc.col[c];
+		else if (!XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &v, out))
+			*out = dc.col[fore ? defaultfg : defaultbg];
+	}
+	return v;
+}
+
+static int
+glyphhidden(Glyph g)
+{
+	return g.mode & ATTR_INVISIBLE || (g.mode & ATTR_BLINK && win.mode & MODE_BLINK);
+}
+
 static void
-xdrawbackground(InkRun *run, const XftGlyphFontSpec *specs, Glyph base, int len, int x, int y)
+xfillrun(InkRun *run, const XftGlyphFontSpec *specs, Glyph base, int len, int x, int y, Color fg, Color bg)
 {
 	int charlen = len * ((base.mode & ATTR_WIDE) ? 2 : 1);
 	int winx = win.ox + x * win.cw, winy = win.oy + y * win.ch,
 	    width = charlen * win.cw;
-	Color *fg, *bg, *temp, revfg, revbg, truefg, truebg;
-	XRenderColor colfg, colbg;
-
-	/* Fallback on color display for attributes not supported by the font */
-	int shape = len && !specs[0].font;
-	if (!shape && (base.mode & ATTR_ITALIC) && (base.mode & ATTR_BOLD)) {
-		if (dc.ibfont.badslant || dc.ibfont.badweight)
-			base.fg = defaultattr;
-	} else if (!shape && ((base.mode & ATTR_ITALIC && dc.ifont.badslant) ||
-	    (base.mode & ATTR_BOLD && dc.bfont.badweight))) {
-		base.fg = defaultattr;
-	}
-
-	if (IS_TRUECOL(base.fg)) {
-		colfg = xrgb(base.fg);
-		XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &colfg, &truefg);
-		fg = &truefg;
-	} else {
-		fg = &dc.col[base.fg];
-	}
-
-	if (IS_TRUECOL(base.bg)) {
-		colbg = xrgb(base.bg);
-		XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &colbg, &truebg);
-		bg = &truebg;
-	} else {
-		bg = &dc.col[base.bg];
-	}
-
-	/* Change basic system colors [0-7] to bright system colors [8-15] */
-	if ((base.mode & ATTR_BOLD_FAINT) == ATTR_BOLD && BETWEEN(base.fg, 0, 7))
-		fg = &dc.col[base.fg + 8];
-
-	if (IS_SET(MODE_REVERSE)) {
-		if (fg == &dc.col[defaultfg]) {
-			fg = &dc.col[defaultbg];
-		} else {
-			colfg.red = ~fg->color.red;
-			colfg.green = ~fg->color.green;
-			colfg.blue = ~fg->color.blue;
-			colfg.alpha = fg->color.alpha;
-			XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &colfg,
-					&revfg);
-			fg = &revfg;
-		}
-
-		if (bg == &dc.col[defaultbg]) {
-			bg = &dc.col[defaultfg];
-		} else {
-			colbg.red = ~bg->color.red;
-			colbg.green = ~bg->color.green;
-			colbg.blue = ~bg->color.blue;
-			colbg.alpha = bg->color.alpha;
-			XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &colbg,
-					&revbg);
-			bg = &revbg;
-		}
-	}
-
-	if ((base.mode & ATTR_BOLD_FAINT) == ATTR_FAINT) {
-		colfg.red = fg->color.red / 2;
-		colfg.green = fg->color.green / 2;
-		colfg.blue = fg->color.blue / 2;
-		colfg.alpha = fg->color.alpha;
-		XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &colfg, &revfg);
-		fg = &revfg;
-	}
-
-	if (base.mode & ATTR_REVERSE) {
-		temp = fg;
-		fg = bg;
-		bg = temp;
-	}
-
-	int hidden = base.mode & ATTR_INVISIBLE || (base.mode & ATTR_BLINK && win.mode & MODE_BLINK);
 
 	/* Intelligent cleaning up of the borders. */
 	if (x == 0) {
@@ -1889,10 +1818,20 @@ xdrawbackground(InkRun *run, const XftGlyphFontSpec *specs, Glyph base, int len,
 		xclear(winx, winy + win.ch, winx + width, win.bufh);
 
 	/* Clean up the region we want to draw to. */
-	XftDrawRect(xw.draw, bg, winx, winy, width, win.ch);
+	XftDrawRect(xw.draw, &bg, winx, winy, width, win.ch);
 
-	*run = (InkRun){specs, *fg, *bg, winx, width, hidden ? 0 : len,
+	*run = (InkRun){specs, fg, bg, winx, width, glyphhidden(base) ? 0 : len,
 	                base.mode & (ATTR_ULMASK|ATTR_STRUCK), base.ul};
+}
+
+static void
+xdrawbackground(InkRun *run, const XftGlyphFontSpec *specs, Glyph g, int len, int x, int y)
+{
+	Color fg, bg;
+	int reverse = g.mode & ATTR_REVERSE;
+	cellcolor(g, 1, reverse ? &bg : &fg);
+	cellcolor(g, 0, reverse ? &fg : &bg);
+	xfillrun(run, specs, g, len, x, y, fg, bg);
 }
 
 static void
@@ -1952,12 +1891,58 @@ xdrawforeground(InkRun *runs, int n, int x1, int x2, int y)
 	XftDrawSetClip(xw.draw, NULL);
 }
 
+static double
+linear(ushort component)
+{
+	double s = (component >> 8) / 255.;
+	return s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4);
+}
+
+/* Relative sRGB luminance plus the contrast ratio's common offset. */
+static double
+light(XRenderColor c)
+{
+	return .05 + .2126*linear(c.red) + .7152*linear(c.green) + .0722*linear(c.blue);
+}
+
+static Color
+cursorcontrast(Color preferred, Color alternate, double against, double ratio)
+{
+	double a = light(preferred.color);
+	if (MAX(a, against) >= ratio * MIN(a, against)) return preferred;
+	a = light(alternate.color);
+	if (MAX(a, against) >= ratio * MIN(a, against)) return alternate;
+	/* Even if the whole palette was redefined, black or white reaches 4.5:1. */
+	if (against/.05 >= 1.05/against)
+		return (Color){BlackPixel(xw.dpy, xw.scr), {0,0,0,0xffff}};
+	return (Color){WhitePixel(xw.dpy, xw.scr), {0xffff,0xffff,0xffff,0xffff}};
+}
+
 void
 xdrawcursor(int cx, int cy, Glyph g, int moved)
 {
-	Color drawcol;
 	int x = win.ox + cx * win.cw, y = win.oy + cy * win.ch;
 
+	if (hex.label[0]) {
+		/* Replace the cursor, not the underlying text. Keep the preview on
+		 * the same row even when the caret is at the right edge. */
+		Glyph letters[sizeof hex.label-1];
+		int n = strlen(hex.label), len = MIN(n, paint.cols);
+		int left = MIN(cx, paint.cols-len);
+		InkRun run;
+		g.mode = (g.mode & ATTR_REVERSE) | ATTR_UNDERLINE;
+		g.ul = 0;
+		for (int i = 0; i < len; ++i) {
+			g.u = hex.label[n-len+i];
+			letters[i] = g;
+		}
+		xmakeglyphfontspecs(xw.specbuf, letters, len, left, cy);
+		xdrawbackground(&run, xw.specbuf, g, len, left, cy);
+		xdrawforeground(&run, 1, left, left+len, cy);
+		paint.cursorrow = cy;
+		paint.safe[cy] = 0;
+		return;
+	}
 	if (IS_SET(MODE_HIDE))
 		return;
 	if (blinktimeout && IS_SET(MODE_FOCUSED) &&
@@ -1970,31 +1955,14 @@ xdrawcursor(int cx, int cy, Glyph g, int moved)
 		if (blink.cursoroff) return;
 	}
 
-	/*
-	 * Select the right color for the right mode.
-	 */
-	g.mode &= ATTR_BOLD|ATTR_ITALIC|ATTR_ULMASK|ATTR_STRUCK|ATTR_WIDE;
-
-	if (IS_SET(MODE_REVERSE)) {
-		g.mode |= ATTR_REVERSE;
-		g.bg = defaultfg;
-		if (selected(cx, cy)) {
-			drawcol = dc.col[defaultcs];
-			g.fg = defaultrcs;
-		} else {
-			drawcol = dc.col[defaultrcs];
-			g.fg = defaultcs;
-		}
-	} else {
-		if (selected(cx, cy)) {
-			g.fg = defaultfg;
-			g.bg = defaultrcs;
-		} else {
-			g.fg = defaultbg;
-			g.bg = defaultcs;
-		}
-		drawcol = dc.col[g.bg];
-	}
+	int sel = selected(cx, cy);
+	int swap = !!(g.mode & ATTR_REVERSE) ^ sel;
+	/* U+2588 paints every pixel in the cell with its foreground. */
+	int solid = g.u == 0x2588 && !glyphhidden(g);
+	double under = light(cellcolor(g, swap ^ solid, NULL));
+	Color preferred = dc.col[sel ? defaultrcs : defaultcs];
+	Color text = dc.col[sel ? defaultfg : defaultbg];
+	Color drawcol = cursorcontrast(preferred, text, under, 3.0);
 
 	/* The cursor is an overlay, not part of the cached text. A viewport
 	 * change may reveal an identical cell without another cursor draw. */
@@ -2009,10 +1977,16 @@ xdrawcursor(int cx, int cy, Glyph g, int moved)
 		case 0: /* Blinking Block */
 		case 1: /* Blinking Block (Default) */
 		case 2: { /* Steady Block */
+			if (solid && win.cursor != 7) {
+				XftDrawRect(xw.draw, &drawcol, x, y,
+				            win.cw * (1 + !!(g.mode & ATTR_WIDE)), win.ch);
+				break;
+			}
 			XftGlyphFontSpec spec;
 			InkRun run;
 			int n = xmakeglyphfontspecs(&spec, &g, 1, cx, cy);
-			xdrawbackground(&run, &spec, g, n, cx, cy);
+			text = cursorcontrast(text, preferred, light(drawcol.color), 4.5);
+			xfillrun(&run, &spec, g, n, cx, cy, text, drawcol);
 			xdrawforeground(&run, 1, cx, cx+1+!!(g.mode & ATTR_WIDE), cy);
 			break;
 		}
@@ -2266,6 +2240,12 @@ xximspot(int x, int y)
 	XSetICValues(xw.ime.xic, XNPreeditAttributes, xw.ime.spotlist, NULL);
 }
 
+static void
+hexcancel(void)
+{
+	hex.label[0] = '\0';
+}
+
 void
 expose(XEvent *ev)
 {
@@ -2360,6 +2340,7 @@ focus(XEvent *ev)
 		if (IS_SET(MODE_FOCUS))
 			ttywrite("\033[I", 3, 0);
 	} else {
+		hexcancel();
 		if (xw.ime.xic)
 			XUnsetICFocus(xw.ime.xic);
 		win.mode &= ~MODE_FOCUSED;
@@ -2434,6 +2415,69 @@ kittysend(XKeyEvent *e, int action, KeySym sym, const char *text, int len, int f
 	if (seq != buf)
 		free(seq);
 	return n > 0;
+}
+
+static void
+hexedit(XKeyEvent *e, KeySym sym)
+{
+	size_t n = strlen(hex.label);
+	if (sym == XK_Escape) {
+		hexcancel();
+	} else if (sym == XK_Return || sym == XK_KP_Enter) {
+		Rune r = strtoul(hex.label+1, NULL, 16);
+		if (r < 0x20 || BETWEEN(r, 0x7f, 0x9f) || BETWEEN(r, 0xd800, 0xdfff) || r > 0x10ffff) {
+			hex.label[0] = '?'; /* keep the code available for correction */
+			return;
+		}
+		char buf[4];
+		int len = utf8encode(r, buf);
+		hexcancel();
+		/* A text commit has no physical Enter key or modifiers. */
+		if (!kittysend(e, KEY_PRESS, NoSymbol, buf, len, tkeyflags())) {
+			thistorybottom();
+			ttywrite(buf, len, 1);
+		}
+	} else if (sym == XK_BackSpace) {
+		if (n > 1) hex.label[n-1] = '\0';
+		hex.label[0] = 'u';
+	} else {
+		if (BETWEEN(sym, XK_KP_0, XK_KP_9)) sym = '0' + (sym-XK_KP_0);
+		if (n < sizeof hex.label-1 && (BETWEEN(sym,'0','9') || BETWEEN(sym,'a','f') || BETWEEN(sym,'A','F'))) {
+			hex.label[0] = 'u';
+			hex.label[n] = sym;
+			hex.label[n+1] = '\0';
+		}
+	}
+}
+
+static int
+hexkey(XKeyEvent *e, int action)
+{
+	unsigned k = e->keycode, mods;
+	KeySym sym;
+	if (!k || k >= LEN(hex.owned)) return 0;
+	if (action == KEY_RELEASE) {
+		int owned = hex.owned[k];
+		hex.owned[k] = 0;
+		return owned;
+	}
+	if (action == KEY_PRESS) hex.owned[k] = 0;
+	if (!hex.label[0] && hex.owned[k]) return 1; /* held Enter after commit */
+	if (IS_SET(MODE_KBDLOCK) || (!hex.label[0] &&
+	    !match(ControlMask|ShiftMask, e->state & 0xff & ~LockMask))) return 0;
+	if (!XkbLookupKeySym(e->display, k, e->state, &mods, &sym)) return 0;
+	/* Non-Latin layouts can still use the physical U and A..F keys. */
+	if (BETWEEN(sym, 0x100, 0xfcff) || sym >= 0x01000000) sym = keybase(e);
+	if (!hex.label[0]) {
+		if (action != KEY_PRESS || (sym != XK_u && sym != XK_U)) return 0;
+		thistorybottom();
+		strcpy(hex.label, "u");
+	} else {
+		hexedit(e, sym);
+	}
+	hex.owned[k] = 1;
+	xrequestframe();
+	return 1;
 }
 
 static void
@@ -2525,6 +2569,7 @@ cmessage(XEvent *e)
 			win.mode |= MODE_FOCUSED;
 			xseturgency(0);
 		} else if (e->xclient.data.l[1] == XEMBED_FOCUS_OUT) {
+			hexcancel();
 			kittyfocus(NULL);
 			win.mode &= ~MODE_FOCUSED;
 		}
@@ -2727,8 +2772,9 @@ run(int ptyfd)
 				kittyfocus(ev.xkeymap.key_vector);
 			} else if (ev.type == KeyPress || ev.type == KeyRelease) {
 				int action = kittyaction(&ev.xkey);
-				/* Filter first, but still close events already sent to the PTY. */
-				if (action && (!XFilterEvent(&ev, None) || action == KEY_RELEASE))
+				/* Local hex input precedes XIM; close any presses already sent to the PTY. */
+				if (action && !hexkey(&ev.xkey, action) &&
+				    (!XFilterEvent(&ev, None) || action == KEY_RELEASE))
 					kpress(&ev.xkey, action);
 			} else if (ev.type < LASTEvent && !XFilterEvent(&ev, None) && handler[ev.type]) {
 				handler[ev.type](&ev);

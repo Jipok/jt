@@ -34,6 +34,116 @@ def origin(lib, cw, ch, bx, by, color):
     return (next(x for x in range(mx+1) if lib.sample(x,my)==color),
             next(y for y in range(my+1) if lib.sample(mx,y)==color))
 
+def hex_inline(lib,sock,cw,ch,cols):
+    from workload import at
+    color=ESC+b'38;2;240;221;197;48;2;48;61;80m'
+    ref,edit,edge=2,4,6; col=7; tick=0
+    def frame(seq,typed=b''):
+        nonlocal tick
+        tick^=1;marker=0x1020f0 if tick else 0xf01020
+        sock.send(BEGIN+HOME+(BLUE if tick else RED)+ESC+b'0m'+seq+END)
+        assert sock.recv(128)==typed+ESC+b'?2026;2$y'
+        until=time.monotonic()+1
+        while lib.marker_pixel()!=marker:
+            if time.monotonic()>until:raise AssertionError('missing frame')
+            time.sleep(.005)
+    frame(ESC+b'?25l'+color+at(ref,col)+ESC+b'4mu2b21'+ESC+b'24m'+at(edit,col)+b'HELLO'+at(edge,cols-4)+b'world'+at(edit,col))
+    hints=(C.c_int*4)();assert lib.grid_hints(hints)
+    ox,oy=origin(lib,cw,ch,*hints[:2],0x1020f0)
+    def rect(row,x,n):
+        buf=(C.c_uint*(cw*n*ch))();assert lib.rgb_rect(ox+(x-1)*cw,oy+(row-1)*ch,cw*n,ch,buf)
+        return bytes(buf)
+    def wait(row,x,n,want):
+        until=time.monotonic()+1
+        while rect(row,x,n)!=want:
+            if time.monotonic()>until:raise AssertionError(('incorrect inline preview',row,x,n))
+            time.sleep(.005)
+    def tap(k):lib.key_state(k.encode(),1);lib.key_state(k.encode(),0)
+    def begin():
+        for k in (b'Control_L',b'Shift_L'):lib.key_state(k,1)
+        tap('u')
+        for k in (b'Shift_L',b'Control_L'):lib.key_state(k,0)
+    sample=rect(ref,col,5);before=rect(edit,col,5);last=rect(edge,cols-4,5)
+    begin();wait(edit,col,1,rect(ref,col,1))
+    for k in '2b21':tap(k)
+    wait(edit,col,5,sample)
+    # Move the application cursor while the code is still being edited.
+    frame(at(edge,cols));wait(edit,col,5,before);wait(edge,cols-4,5,sample)
+    tap('BackSpace');wait(edge,cols-3,4,rect(ref,col,4))
+    tap('Escape');wait(edge,cols-4,5,last)
+    begin()
+    for k in '2b21':tap(k)
+    wait(edge,cols-4,5,sample);tap('Return');wait(edge,cols-4,5,last)
+    frame(at(edit,col),'⬡'.encode())
+
+
+def cursor_contrast(lib,sock,cw,ch):
+    """Compare the displayed cursor with the actual cell it covers, not its SGR value."""
+    from workload import at
+    tick=0; report={}
+    def frame(edit,reverse=False):
+        nonlocal tick
+        tick^=1; marker=0x1020f0 if tick else 0xf01020
+        sock.send(BEGIN+ESC+b'0m'+HOME+(BLUE if tick else RED)+ESC+b'0m'+edit+END)
+        assert sock.recv(64)==ESC+b'?2026;2$y'
+        end=time.monotonic()+1
+        while lib.marker_pixel()!=(marker^0xffffff if reverse else marker):
+            if time.monotonic()>end:raise AssertionError('missing cursor contrast frame')
+            time.sleep(.003)
+    def osc(key,color):return f'\x1b]{key};#{color:06x}\a'.encode()
+    def light(c):
+        def lin(x):return x/12.92 if x<=.04045 else ((x+.055)/1.055)**2.4
+        return .05+sum(w*lin(((c>>i)&255)/255) for i,w in [(16,.2126),(8,.7152),(0,.0722)])
+    dark,pale=0x181b20,0xcedbf2
+    frame(ESC+b'?25l'+osc(11,dark)+osc(12,pale)+osc('4;1',dark)+osc('4;9',pale)+osc('4;2',pale)+osc('4;3',dark))
+    hints=(C.c_int*4)();assert lib.grid_hints(hints)
+    ox,oy=origin(lib,cw,ch,*hints[:2],0x1020f0); pos=at(3,3)
+    def cell(row=3):
+        buf=(C.c_uint*(cw*ch))();assert lib.rgb_rect(ox+2*cw,oy+(row-1)*ch,cw,ch,buf);return list(buf)
+    def check(label,sgr,want=None,style=2,reverse=False,glyph=b' '):
+        frame(ESC+b'?25l'+pos+ESC+sgr+b'm'+glyph+pos,reverse);under=set(cell());assert len(under)==1;bg=under.pop()
+        frame(pos+ESC+f'{style} q'.encode()+ESC+b'?25h',reverse);colors=set(cell())-{bg}
+        assert len(colors)==1, (label,'cursor invisible',hex(bg),colors)
+        fill=colors.pop(); a,b=sorted((light(bg),light(fill)))
+        assert b/a>=2.99 and (want is None or fill==want),(label,hex(bg),hex(fill),b/a)
+        frame(at(4,4),reverse);assert set(cell())=={bg}, (label,'stale cursor after move')
+        report[label]=[f'{bg:06x}',f'{fill:06x}',round(b/a,2)]
+    def ink(sgr):
+        frame(pos+ESC+sgr+b';48;2;0;0;0mH')
+        return cell()
+    for weight in (b'',b'1;'):
+        normal=ink(weight+b'31'); bright=ink(weight+b'91')
+        assert normal==ink(weight+b'38;2;24;27;32') and bright==ink(weight+b'38;2;206;219;242')
+        assert normal!=bright and any(normal), 'missing glyph or indistinguishable test colors'
+    check('ordinary',b'31;43',pale)
+    check('exact',b'48;2;206;219;242',dark)
+    check('near',b'48;2;201;213;239',dark)
+    check('indexed',b'42',dark)
+    check('reverse-bold',b'1;7;31;43',pale)
+    check('reverse-bold-bright',b'1;7;91;43',dark)
+    for style in (4,6):check(f'shape-{style}',b'42',dark,style)
+    block='█'.encode()
+    check('solid-dark',b'31;43',pale,glyph=block)
+    for style in (2,4,6):check(f'solid-pale-{style}',b'32;43',dark,style,glyph=block)
+    check('solid-hidden',b'8;32;43',pale,glyph=block)
+    # Text on the contrasting block must match an independently drawn glyph.
+    frame(ESC+b'?25l'+at(4,3)+ESC+b'32;43mX'+pos+ESC+b'42mX'+pos+ESC+b'2 q'+ESC+b'?25h')
+    assert len(set(cell()))>1 and cell()==cell(4), 'unreadable block text'
+    frame(ESC+b'?5h',True);check('screen-reverse',b'48;2;49;36;13',dark,reverse=True)
+    frame(ESC+b'?5l'+osc(11,0xf7f7f2)+osc(12,0x284e85))
+    check('light-theme',b'48;2;41;78;134',0xf7f7f2)
+    frame(osc(12,0x777777)+osc(11,0x777777));check('flat-palette',b'49')
+    # Selection reverses the painted cell independently of its SGR 7 bit.
+    frame(ESC+b'?25l'+osc(10,0xf0f0f0)+at(5,3)+ESC+b'38;2;85;85;85;43mXXX'+at(5,3))
+    for _ in range(2):lib.click_at(ox+2*cw+cw//2,oy+4*ch+ch//2)
+    end=time.monotonic()+1
+    while cell(5)[0]!=0x555555:
+        if time.monotonic()>end:raise AssertionError('word not selected')
+        time.sleep(.003)
+    frame(at(5,3)+ESC+b'2 q'+ESC+b'?25h'); assert cell(5)[0]==0xf0f0f0, 'selected cursor disappeared'
+    return report
+
+
 def cursor_blink(lib,sock,cw,ch,pid):
     """Compare both cursor phases with steady and hidden reference cells."""
     from pathlib import Path
@@ -302,7 +412,7 @@ def check(lib, sock, cw, ch):
         assert lib.rgb_rect(ox+cw,oy+(row-1)*ch,span*cw,ch,buf)
         return [tuple(y for y in range(ch) if buf[y*span*cw+x]) for x in range(span*cw)]
     def styled(r,c,s):return at(r,c)+ESC+f'4:{s}m'.encode()
-    frame(b''.join(styled(8+s,2,s)+b' '*span+ESC+b'0m' for s in range(1,6)))
+    frame(b''.join(styled(8+s,2,s)+b' '*span for s in range(1,6))+ESC+b'0m')
     shapes=[profiles(8+s) for s in range(1,6)]
     straight,double,wave,dots,dashes=shapes
     assert len(set(straight))==1 and len(straight[0])==1
@@ -313,7 +423,7 @@ def check(lib, sock, cw, ch):
     assert max(n for k,n in runs(dots) if k)<min(n for k,n in runs(dashes) if k)
     nextframe()
     # Redraw just the interior cells; the period must not restart at a span boundary.
-    frame(b''.join(styled(8+s,6,s)+ESC+b'58:5:196m   '+ESC+b'0m' for s in (3,4,5)))
+    frame(b''.join(styled(8+s,6,s)+ESC+b'58:5:196m   ' for s in (3,4,5))+ESC+b'0m')
     for s in (3,4,5):
         assert profiles(8+s)==shapes[s-1],('phase shift',s)
         assert 0xff0000 in pixels(8+s,6) and 0xff0000 not in pixels(8+s,5)
@@ -470,8 +580,11 @@ def check(lib, sock, cw, ch):
     # Leave a full cell inside the physical screen for XGetImage at the edge.
     w0=w.value-(w.value-bx)%cw-cw; h0=h.value-(h.value-by)%ch-ch
     lib.resize_window(w0,h0)
-    write(ESC+b'?5h'+HOME+BLUE, False); visible(blue ^ 0xffffff)
-    border=lib.sample(0,0)
+    # With zero padding (0,0) belongs to the marker. Use a default-background
+    # space in cell (2,2) as the reference, even when the grid moves by half a cell.
+    ref=(bx//2+2*cw-1,by//2+2*ch-1)
+    write(ESC+b'?5h'+at(2,2)+ESC+b'0m '+HOME+BLUE, False); visible(blue ^ 0xffffff)
+    border=lib.sample(*ref)
     write(BEGIN+ESC+b'?5l'+HOME+RED, True)
     w1,h1=w0+cw-1,h0+ch-1; lib.resize_window(w1,h1)
     limit=time.monotonic()+.1
@@ -479,7 +592,7 @@ def check(lib, sock, cw, ch):
                and all(lib.sample(x,y)==border for x,y in [(w1-1,2),(2,h1-1),(w1-1,h1-1)])):
         if time.monotonic()>=limit:raise RuntimeError('wrong exposed subcell border')
     holds(blue ^ 0xffffff); write(END, False); visible(red)
-    assert lib.sample(w1-1,h1-1)==lib.sample(0,0)!=border
+    assert lib.sample(w1-1,h1-1)==lib.sample(*ref)!=border
     centered=os.getenv('BENCH_CENTERGRID')
     if centered is not None:
         assert (dx,dy)==(1,1)

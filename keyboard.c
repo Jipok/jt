@@ -117,6 +117,13 @@ loadkeys(Display *dpy)
 	XkbFreeKeyboard(kb, XkbAllComponentsMask, True);
 }
 
+KeySym
+keybase(XKeyEvent *e)
+{
+	if (!keymap.valid) loadkeys(e->display);
+	return e->keycode < LEN(keymap.base) ? keymap.base[e->keycode] : NoSymbol;
+}
+
 static struct KeySpec { KeySym sym; unsigned code; char end; } const special[] = {
 	{XK_Insert,2,'~'}, {XK_Delete,3,'~'}, {XK_Prior,5,'~'}, {XK_Next,6,'~'},
 	{XK_Up,1,'A'}, {XK_Down,1,'B'}, {XK_Right,1,'C'}, {XK_Left,1,'D'},

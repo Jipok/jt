@@ -16,4 +16,5 @@ void kittyfocus(const char *);
 int kittyaction(XKeyEvent *);
 /* Returns zero when the legacy path should handle it. */
 int kittykey(XKeyEvent *, int, KeySym, const char *, int, int, char *, size_t);
+KeySym keybase(XKeyEvent *);
 void kittyinvalidate(void);

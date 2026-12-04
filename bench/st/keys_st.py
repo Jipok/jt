@@ -1,9 +1,12 @@
 """Protocol correctness, not throughput. Only change XKB on a disposable display."""
+import fcntl
 import json
 import os
 import re
 import select
+import struct
 import subprocess as sp
+import termios
 import time
 
 
@@ -12,6 +15,9 @@ def key_child(sock):
     while True:
         msg=sock.recv(128)
         if msg==b'exit':return
+        if msg==b'grid':
+            size=fcntl.ioctl(0,termios.TIOCGWINSZ,b'\0'*8)
+            sock.send(json.dumps(struct.unpack('HHHH',size)).encode());continue
         if msg.startswith(b'write:'):os.write(1,msg[6:])
         sock.send(b'listening');out=b''
         while select.select([0],[],[],.35 if msg==b'repeat' else .04 if out else .25)[0]:out+=os.read(0,4096)
@@ -151,11 +157,46 @@ def check(lib,sock,strict):
         pairs = [('Tab','i',105,b'\t'), ('Return','m',109,b'\r'), ('Escape','bracketleft',91,b'\x1b')]
         def ctrl(name):
             send(('Control_L',1),(name,1),(name,0),('Control_L',0))
+        def grid():
+            sock.send(b'grid');return json.loads(sock.recv(128))
+        def cell_height(size):
+            return size[3]//size[0]
+        for flags in (0,31):
+            assert modes(f'\x1b[={flags}u'.encode()+query)==[flags]
+            mods=capture(action=lambda:send(('Control_L',1),('Control_L',0)))
+            baseline=grid()
+            for inc,dec in (('equal','minus'),('KP_Add','KP_Subtract')):
+                # Font metrics can stay unchanged over a single pixel of zoom.
+                for _ in range(3):expect(mods,lambda:ctrl(inc))
+                assert cell_height(grid())>cell_height(baseline)
+                for _ in range(3):expect(mods,lambda:ctrl(dec))
+                assert grid()==baseline
+                for _ in range(3):expect(mods,lambda:ctrl(dec))
+                assert cell_height(grid())<cell_height(baseline)
+                expect(mods,lambda:ctrl('0'));assert grid()==baseline
+        assert modes(b'\x1b[=0u'+query)==[0]
         for request,flags in ((b'',0),(b'\x1b[>3u',3),(b'\x1b[<u',0)):
             assert modes(request+query)==[flags]
             for plain, modified, n, legacy in pairs:
                 expect(b'\x1b[27u\x1b[27;1:3u' if flags and plain=='Escape' else legacy,lambda:tap(plain))
                 expect(f'\x1b[{n};5u\x1b[{n};5:3u'.encode() if flags else legacy,lambda:ctrl(modified))
+        # A local Unicode commit has no Return key (or release); prior modifier
+        # presses must still have matching releases even with all Kitty flags.
+        def chord(u):
+            send(('Control_L',1),('Shift_L',1));tap(u);send(('Shift_L',0),('Control_L',0))
+        def entry(u,*digits):
+            chord(u)
+            for name in digits:tap(name)
+        for flags in (0,3,31):
+            assert modes(f'\x1b[={flags}u'.encode()+query)==[flags]
+            mods=capture(action=lambda:send(('Control_L',1),('Shift_L',1),('Shift_L',0),('Control_L',0)))
+            text=b'\x1b[0;1;11041u' if flags==31 else '⬡'.encode()
+            expect(mods+text,lambda:entry('u','2','b','2','0','BackSpace','1','Return'))
+            expect(mods,lambda:entry('u','d','8','0','0','Return','Escape'))
+        assert modes(b'\x1b[=0u'+query)==[0]
+        expect('🙂'.encode(),lambda:entry('u','1','f','6','4','2','Return'))
+        load_layout('ru')
+        expect('⬡'.encode(),lambda:entry('Cyrillic_ghe','2','Cyrillic_i','2','1','Return'))
         load_layout('us(dvorak)')
         assert modes(b'\x1b[>31u'+query)==[31]
         dvorak=expect(b'\x1b[39::113;1;39u\x1b[39::113;1:3u',lambda:lib.typed(lib.physical_q(),0,0,0))

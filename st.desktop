@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=st
+GenericName=Terminal Emulator
+Exec=st
+Icon=utilities-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+StartupWMClass=st-256color

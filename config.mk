@@ -19,7 +19,7 @@ LIBS = -L$(X11LIB) -lm -lrt -lX11 -lXrandr -lutil -lXft \
        `$(PKG_CONFIG) --libs fontconfig freetype2 xkbcommon`
 
 # flags
-STCPPFLAGS = -DVERSION=\"$(VERSION)\" -D_XOPEN_SOURCE=600
+STCPPFLAGS = -DVERSION=\"$(VERSION)\" -D_XOPEN_SOURCE=600 -D_GNU_SOURCE
 STCFLAGS = $(INCS) $(STCPPFLAGS) $(CPPFLAGS) $(CFLAGS)
 STLDFLAGS = $(LIBS) $(LDFLAGS)
 

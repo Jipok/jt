@@ -87,6 +87,11 @@ st \-e picocom \-b 115200 /dev/ttyUSB0
 .EE
 .SH SHORTCUTS
 .TP
+.B Super-Shift-Enter
+Open an independent window of the same terminal in the working directory of
+its local shell (or the command launched with \-e). The new window starts a
+fresh shell; it does not repeat the command or inherit an SSH session. Linux only.
+.TP
 .B Ctrl-Print Screen
 Toggle if st should print to the
 .I iofile.
@@ -99,13 +104,18 @@ Print the full screen to the
 Print the selection to the
 .I iofile.
 .TP
-.B Ctrl-Shift-Page Up
-Increase font size.
+.B Ctrl-Shift-u
+Enter a Unicode character by its hexadecimal code point. Release the modifiers,
+enter up to six hex digits, then press Enter to insert or Escape to cancel.
+Backspace edits the code. Control characters and invalid scalars are not inserted.
 .TP
-.B Ctrl-Shift-Page Down
-Decrease font size.
+.B Ctrl-=
+Increase font size. Ctrl with keypad + works too.
 .TP
-.B Ctrl-Shift-Home
+.B Ctrl-\-
+Decrease font size. Ctrl with keypad \- works too.
+.TP
+.B Ctrl-0
 Reset to default font size.
 .TP
 .B Ctrl-Shift-y
