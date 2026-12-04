@@ -18,8 +18,14 @@ def key_child(sock):
         sock.send(json.dumps(out.hex()).encode())
 
 
+def load_layout(symbols, extra=''):
+    if not os.getenv('BENCH_SERVER'):
+        raise RuntimeError('XKB smoke requires a dedicated bench display')
+    spec='xkb_keymap { xkb_keycodes { include "evdev+aliases(qwerty)" }; xkb_types { include "complete" }; xkb_compatibility { include "complete" }; xkb_symbols { include "pc+'+symbols+'+inet(evdev)" '+extra+' }; xkb_geometry { include "pc(pc105)" }; };'
+    sp.run(['xkbcomp','-w','0','-',os.environ['DISPLAY']],input=spec.encode(),check=True)
+
+
 def check(lib,sock,strict):
-    if not os.getenv('BENCH_SERVER'):raise RuntimeError('XKB smoke requires a dedicated bench display')
     # Reinstall the same fixed evdev/pc105 map, varying only the order of groups.
     results=[]
     def capture(msg=b'key',action=None):
@@ -27,8 +33,7 @@ def check(lib,sock,strict):
         if action:action()
         return bytes.fromhex(json.loads(sock.recv(4096)))
     for symbols,ru,us in (('us+ru:2',1,0),('ru+us:2',0,1),('ru',0,None)):
-        spec='xkb_keymap { xkb_keycodes { include "evdev+aliases(qwerty)" }; xkb_types { include "complete" }; xkb_compatibility { include "complete" }; xkb_symbols { include "pc+'+symbols+'+inet(evdev)" }; xkb_geometry { include "pc(pc105)" }; };'
-        sp.run(['xkbcomp','-w','0','-',os.environ['DISPLAY']],input=spec.encode(),check=True)
+        load_layout(symbols)
         code=lib.physical_q()
         if not code:raise RuntimeError('no XKB AD01 key')
         def key(group,enter=False,shift=False,ctrl=False):return capture(action=lambda:lib.typed(0 if enter else code,group,int(shift),int(ctrl)))
@@ -48,6 +53,15 @@ def check(lib,sock,strict):
         alt=b'\x1b[?1049h'+query+b'\x1b[>31u'+query+b'\x1b[?1049l'+query
         if modes(main+alt)!=[1,13,9,0,31,9]:raise RuntimeError('bad keyboard flags or screen isolation')
         if modes(b'\x1b[>4u'+query+b'\x1b[<u'+query+b'\x1b[<99u'+query)!=[4,9,0]:raise RuntimeError('bad keyboard stack restoration')
+        # Fill the 16-entry main stack past capacity. Only modes 2..17 survive.
+        pushes=b''.join(f'\x1b[>{n}u'.encode() for n in range(1,18))
+        pop=b'\x1b[<u'+query
+        assert modes(pushes+query)==[17]
+        assert modes(pop*8)==list(range(16,8,-1))
+        assert modes(pop*8)==[*range(8,1,-1),0]
+        # Overflow on main must not evict the saved alternate-screen mode.
+        assert modes(b'\x1b[?1049h'+query+b'\x1b[>u'+query+pop+b'\x1b[?1049l'+query)==[31,0,31,0]
+        assert modes(b'\x1b[>8u\x1bc'+query+b'\x1b[?1049h'+query+b'\x1b[?1049l')==[0,0]
         def send(*events):
             for name, down in events:lib.key_state(name.encode(),down)
         def expect(want,action):
@@ -82,5 +96,66 @@ def check(lib,sock,strict):
             raise RuntimeError(f'bad auto-repeat sequence {repeat!r}')
         results[-1].update(associated_hex=text,shifted_text_hex=shift,modifiers_hex=mods,
                            focus_hex=focus,locks_hex=locks,repeat_count=repeat.count(b':2;1081u'))
+
+        def tap(name):
+            send((name,1),(name,0))
+        assert modes(b'\x1b[=3u'+query)==[3]
+        # Match the wire format, not just the numeric prefix (F3 and Enter both use 13).
+        functions = [('F1','1P'), ('F2','1Q'), ('F3','13~'), ('F4','1S'),
+                     *[(f'F{i}',f'{n}~') for i,n in enumerate((15,17,18,19,20,21,23,24),5)],
+                     ('Insert','2~'), ('Delete','3~'), ('Prior','5~'), ('Next','6~'),
+                     ('Up','1A'), ('Down','1B'), ('Right','1C'), ('Left','1D'),
+                     ('Home','1H'), ('End','1F')]
+        for name, encoding in functions:
+            num, end = encoding[:-1], encoding[-1]
+            press = '' if num == '1' else num
+            expect(f'\x1b[{press}{end}\x1b[{num};1:3{end}'.encode(),lambda:tap(name))
+            # The release carries the modifiers still held at that instant.
+            for ctrl_first in (False,True):
+                releases = ('Control_L',name) if ctrl_first else (name,'Control_L')
+                expect(f'\x1b[{num};5{end}\x1b[{num};{1 if ctrl_first else 5}:3{end}'.encode(),
+                       lambda:send(('Control_L',1),(name,1),(releases[0],0),(releases[1],0)))
+        expect(b'\r',lambda:tap('Return'))
+        expect(b'1+',lambda:(tap('Num_Lock'),tap('KP_1'),tap('KP_Add')))
+        assert modes(b'\x1b[=31u'+query)==[31]
+        keypad=expect(b'\x1b[57400;129;49u\x1b[57400;129:3u',lambda:tap('KP_1'))
+        tap('Num_Lock')
+        assert modes(b'\x1b[=3u'+query)==[3]
+        expect(b'\x1b[57423u\x1b[57423;1:3u',lambda:tap('KP_Home'))
+        assert modes(b'\x1b[=2u'+query)==[2]
+        for name, encoding in functions[12:]:
+            num, end = encoding[:-1], encoding[-1]
+            press = '' if num == '1' else num
+            expect(f'\x1b[{press}{end}\x1b[{num};1:3{end}'.encode(),lambda:tap('KP_'+name))
+        expect(b'\r',lambda:tap('KP_Enter'))
+        assert modes(b'\x1b[=31u'+query)==[31]
+        load_layout('fr(basic)', 'replace key <FK12> { [ XF86MediaPlayPause ] };')
+        def euro():
+            send(('ISO_Level3_Shift',1));tap('e');send(('ISO_Level3_Shift',0))
+        azerty=expect(b'\x1b[97::113;1;97u\x1b[97::113;1:3u',lambda:lib.typed(lib.physical_q(),0,0,0))
+        altgr=expect(b'\x1b[57453u\x1b[101;1;8364u\x1b[101;1:3u\x1b[57453;1:3u',euro)
+        media=expect(b'\x1b[57437u\x1b[57437;1:3u\x1b[57430u\x1b[57430;1:3u',
+                     lambda:(tap('XF86AudioRecord'),tap('XF86MediaPlayPause')))
+        assert modes(b'\x1b[=1u'+query)==[1]
+        expect('€'.encode(),euro)
+        assert modes(b'\x1b[<u'+query)==[0]
+        expect('€'.encode(),euro)
+        expect(b'\x1bOR',lambda:tap('F3'))
+        load_layout('us')
+        # These pairs share one byte in legacy mode. Check both sides of negotiation.
+        pairs = [('Tab','i',105,b'\t'), ('Return','m',109,b'\r'), ('Escape','bracketleft',91,b'\x1b')]
+        def ctrl(name):
+            send(('Control_L',1),(name,1),(name,0),('Control_L',0))
+        for request,flags in ((b'',0),(b'\x1b[>3u',3),(b'\x1b[<u',0)):
+            assert modes(request+query)==[flags]
+            for plain, modified, n, legacy in pairs:
+                expect(b'\x1b[27u\x1b[27;1:3u' if flags and plain=='Escape' else legacy,lambda:tap(plain))
+                expect(f'\x1b[{n};5u\x1b[{n};5:3u'.encode() if flags else legacy,lambda:ctrl(modified))
+        load_layout('us(dvorak)')
+        assert modes(b'\x1b[>31u'+query)==[31]
+        dvorak=expect(b'\x1b[39::113;1;39u\x1b[39::113;1:3u',lambda:lib.typed(lib.physical_q(),0,0,0))
+        assert modes(b'\x1b[<u'+query)==[0]
+        results.append(dict(groups='non-qwerty',legacy=True,flags=31,kitty_pass=True,
+                            keypad_hex=keypad,azerty_hex=azerty,altgr_hex=altgr,media_hex=media,dvorak_hex=dvorak))
     if strict and not all(r['kitty_pass'] for r in results):raise RuntimeError('missing requested kitty layout/modified-key support: '+repr(results))
     return results

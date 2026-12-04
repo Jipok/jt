@@ -39,6 +39,15 @@ def report(path):
         if name=='keyboard':
             for k in group[0]['keyboard']:print(f"{k['groups']}: legacy={k['legacy']} flags={k['flags']} kitty={k['kitty_pass']}")
             continue
+        if name=='keyboard-apps':
+            print(', '.join(group[0]['versions'].values()))
+            if 'kitten' in group[0]:
+                used=sum(r['kitten']['ctrl_d_via_base'] for r in group)
+                print(f'  kitten: physical Ctrl+D shortcut in ru: {used}/{len(group)}')
+            for mode in group[0]['apps']:
+                for text,keys in sorted({(r['apps'][mode]['text'],tuple(r['apps'][mode]['mappings'])) for r in group}):
+                    print(f"  {mode}: {text!r}; {' '.join(keys)}")
+            continue
         if name=='startup':
             for i,n in enumerate((1,2,8)):
                 g=[r['windows'][i] for r in group];xcpu='-' if g[0]['x_cpu'] is None else f"{median(g,'x_cpu'):.1f}";print(f"{n} window(s): map {median(g,'map_ms'):.1f} ms, visible {median(g,'visible_ms'):.1f} ms, total PSS {median(g,'total_pss_kib')/1024:.1f} MiB, idle st/X {median(g,'st_cpu'):.1f}/{xcpu} %")
@@ -81,6 +90,11 @@ def compare(old,new):
             print(name,all(r['sync_verified'] for r in g),'->',all(r['sync_verified'] for r in h));continue
         if name=='keyboard':
             print(name,[(k['groups'],k['kitty_pass']) for k in g[0]['keyboard']], '->',[(k['groups'],k['kitty_pass']) for k in h[0]['keyboard']]);continue
+        if name=='keyboard-apps':
+            if g[0]['versions']!=h[0]['versions']:raise ValueError('A/B keyboard client versions differ')
+            for mode in g[0]['apps']:
+                print(mode,[r['apps'][mode]['mappings'] for r in g], '->',[r['apps'][mode]['mappings'] for r in h])
+            continue
         if name=='startup':
             for i,n in enumerate((1,2,8)):
                 x=[r['windows'][i] for r in g];y=[r['windows'][i] for r in h];print(f"{n} windows visible {median(y,'visible_ms')-median(x,'visible_ms'):+.1f} ms, PSS {(median(y,'total_pss_kib')-median(x,'total_pss_kib'))/1024:+.1f} MiB")

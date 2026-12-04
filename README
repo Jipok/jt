@@ -1,35 +1,9 @@
-st - simple terminal
---------------------
-st is a simple terminal emulator for X which sucks less.
+st fork
+=======
+An X11 terminal based on suckless st. This development tree includes the
+performance, scrollback/reflow and Kitty Keyboard foundation.
 
-
-Requirements
-------------
-Building st requires the Xlib, Xft, Xrandr, Fontconfig, FreeType and
-libxkbcommon development files.
-
-
-Installation
-------------
-Edit config.mk to match your local setup (st is installed into
-the /usr/local namespace by default).
-
-Afterwards enter the following command to build and install st (if
-necessary as root):
-
-    make clean install
-
-
-Running st
-----------
-If you did not install st with make clean install, you must compile
-the st terminfo entry with the following command:
-
-    tic -sx st.info
-
-See the man page for additional details.
-
-Credits
--------
-Based on Aurélien APTEL <aurelien dot aptel at gmail dot com> bt source code.
-
+Build from this directory with `make`; use `make check-vt` and
+`make check-reflow` for the model tests. See config.mk for build dependencies
+and installation paths, and config.def.h (or config.h in later revisions)
+for compile-time settings. PTY/X11 regression tools live in bench/st/.

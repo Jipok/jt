@@ -41,6 +41,9 @@ def test(args,scene,rep):
         if scene=='startup':
             from startup_st import measure
             return dict(type='trial',scene=scene,rep=rep,**measure(args,lib,cred,env))
+        if scene=='keyboard-apps':
+            from keyboard_apps_st import measure
+            return dict(type='trial',scene=scene,rep=rep,**measure(args,lib,cred,env))
         if args.trace_flush:
             trace=tempfile.TemporaryFile()
             env['ST_BENCH_FLUSH_FD']=str(trace.fileno())
@@ -155,7 +158,7 @@ def test(args,scene,rep):
 
 def main():
     clean=os.getenv('BENCH_CLEAN_LATENCY')=='1'
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--binary',type=Path,required=True);ap.add_argument('--scenes',nargs='+',choices=SCENES+('cava-60','cava-120','keyboard','sync','bulk-log','bulk-input','history-input','history-subcell','history-drag','history-anchor'),default=['input','input-stream'] if clean else list(SCENES))
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--binary',type=Path,required=True);ap.add_argument('--scenes',nargs='+',choices=SCENES+('cava-60','cava-120','keyboard','keyboard-apps','sync','bulk-log','bulk-input','history-input','history-subcell','history-drag','history-anchor'),default=['input','input-stream'] if clean else list(SCENES))
     for k,v in [('width',2560),('height',1440),('hz',60),('repeat',3),('keys',50),('seed',42)]:ap.add_argument('--'+k,type=int,default=v)
     ap.add_argument('--frame-hz',type=int,default=120,help='terminal cap (ST_FRAME_HZ); 0 tests RandR auto, independent of producer Hz')
     ap.add_argument('--startup-style',choices=('regular','bold','italic','bolditalic'),default='regular',help='font used in the first visible shell prompt')

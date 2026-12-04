@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdint.h>
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>
 #include <X11/XKBlib.h>
 #include <X11/keysym.h>
 #include <X11/XF86keysym.h>
@@ -135,9 +136,12 @@ static struct KeySpec { KeySym sym; unsigned code; char end; } const special[] =
 	{XK_KP_Home,57423,'u'}, {XK_KP_End,57424,'u'}, {XK_KP_Insert,57425,'u'},
 	{XK_KP_Delete,57426,'u'}, {XK_KP_Begin,57427,'~'},
 	{XF86XK_AudioPlay,57428,'u'}, {XF86XK_AudioPause,57429,'u'},
+	/* XF86XK_MediaPlayPause depends on _EVDEVK, which its header undefines. */
+	{0x100810a4,57430,'u'},
 	{XF86XK_AudioStop,57432,'u'}, {XF86XK_AudioForward,57433,'u'},
 	{XF86XK_AudioRewind,57434,'u'}, {XF86XK_AudioNext,57435,'u'},
-	{XF86XK_AudioPrev,57436,'u'}, {XF86XK_AudioLowerVolume,57438,'u'},
+	{XF86XK_AudioPrev,57436,'u'}, {XF86XK_AudioRecord,57437,'u'},
+	{XF86XK_AudioLowerVolume,57438,'u'},
 	{XF86XK_AudioRaiseVolume,57439,'u'}, {XF86XK_AudioMute,57440,'u'},
 	{XK_Shift_L,57441,'u'}, {XK_Control_L,57442,'u'}, {XK_Alt_L,57443,'u'},
 	{XK_Super_L,57444,'u'}, {XK_Hyper_L,57445,'u'}, {XK_Meta_L,57446,'u'},
@@ -237,12 +241,25 @@ kittykey(XKeyEvent *ev, int action, KeySym sym, const char *text, int len,
 	                ((!!(s&ControlMask))<<2) | ((!!(s&keymap.super))<<3) |
 	                ((!!(s&keymap.hyper))<<4) | ((!!(s&keymap.meta))<<5) |
 	                ((!!(s&keymap.caps))<<6) | ((!!(s&keymap.num))<<7);
+	/* Event types alone do not request a distinct keypad identity. */
+	if (!(flags & (KEY_DISAMBIGUATE | KEY_ALL))) {
+		if (BETWEEN(sym, XK_KP_Home, XK_KP_End))
+			sym = XK_Home + (sym - XK_KP_Home);
+		else if (sym == XK_KP_Insert) sym = XK_Insert;
+		else if (sym == XK_KP_Delete) sym = XK_Delete;
+		else if (sym == XK_KP_Enter) sym = XK_Return;
+	}
 	unsigned base=0, shift=0;
 	char end='u';
 	unsigned code = functionkey(sym, &end);
 	if (!(flags & KEY_ALL)) {
+		/* NumLock digits and keypad operators can produce ordinary XIM text. */
+		if (IsKeypadKey(sym) && len && (uchar)text[0] >= ' ' && text[0] != '\177' && !(mods & 62)) {
+			memcpy(out, text, len);
+			return len;
+		}
 		if (code >= 57441 || BETWEEN(code,57358,57360)) return 0;
-		if (code==13 || code==9 || code==127) {
+		if (sym == XK_Return || sym == XK_Tab || sym == XK_ISO_Left_Tab || sym == XK_BackSpace) {
 			if (!((flags & KEY_DISAMBIGUATE) && (mods & 63)) || action == KEY_RELEASE) return 0;
 		}
 		if (!code && action != KEY_RELEASE && (!(flags & KEY_DISAMBIGUATE) || !(mods & 62))) return 0;
