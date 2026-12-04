@@ -2030,6 +2030,32 @@ csihandle(void)
 	case 's': /* DECSC -- Save cursor position (ANSI.SYS) */
 		tcursor(CURSOR_SAVE);
 		break;
+	case 't': /* XTWINOPS */
+		if (csiescseq.priv || csiescseq.mode[1])
+			goto unknown;
+		switch (csiescseq.arg[0]) {
+		case 22:
+		case 23:
+			if (csiescseq.narg > 3 || !BETWEEN(csiescseq.arg[1], 0, 2) || csiescseq.arg[2])
+				goto unknown;
+			xstacktitle(csiescseq.arg[0] == 22, csiescseq.arg[1]);
+			break;
+		case 14:
+		case 16:
+			if (csiescseq.narg != 1)
+				goto unknown;
+			xreportpixels(csiescseq.arg[0] == 16);
+			break;
+		case 18:
+			if (csiescseq.narg != 1)
+				goto unknown;
+			len = snprintf(buf, sizeof buf, "\033[8;%d;%dt", term.row, term.col);
+			ttywrite(buf, len, 0);
+			break;
+		default:
+			goto unknown;
+		}
+		break;
 	case 'u':
 		if (csiescseq.priv)
 			keymode();
@@ -2568,7 +2594,7 @@ eschandle(uchar ascii)
 		clearhistory();
 		xsyncupdate(0);
 		treset();
-		resettitle();
+		xresettitle();
 		xloadcols();
 		xresetcursor();
 		xsetmode(0, MODE_HIDE);
@@ -2897,12 +2923,6 @@ tresize(int col, int row)
 	tfulldirt();
 
 
-}
-
-void
-resettitle(void)
-{
-	xsettitle(NULL);
 }
 
 void

@@ -14,6 +14,7 @@ enum { KEY_PRESS = 1, KEY_REPEAT, KEY_RELEASE };
 void kittyinit(Display *);
 void kittyfocus(const char *);
 int kittyaction(XKeyEvent *);
+int legacykey(XKeyEvent *, KeySym, unsigned, char *, size_t);
 /* Returns zero when the legacy path should handle it. */
 int kittykey(XKeyEvent *, int, KeySym, const char *, int, int, char *, size_t);
 KeySym keybase(XKeyEvent *);

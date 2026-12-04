@@ -8,6 +8,7 @@
 #include <sys/select.h>
 #include <time.h>
 #include <unistd.h>
+#include <wchar.h>
 #include <libgen.h>
 #include <X11/Xresource.h>
 #include <X11/Xatom.h>
@@ -45,15 +46,6 @@ typedef struct {
 	const Arg arg;
 	uint  release;
 } MouseShortcut;
-
-typedef struct {
-	KeySym k;
-	uint mask;
-	char *s;
-	/* three-valued logic variables: 0 indifferent, 1 on, -1 off */
-	signed char appkey;    /* application keypad */
-	signed char appcursor; /* application cursor */
-} Key;
 
 /* X modifiers */
 #define XK_ANY_MOD    UINT_MAX
@@ -155,6 +147,7 @@ typedef struct {
 
 static inline ushort sixd_to_16bit(int);
 static int xmakeglyphfontspecs(XftGlyphFontSpec *, const Glyph *, int, int, int);
+static void xdrawspan(Line, int, int, int, int);
 static void xclear(int, int, int, int);
 static int xgeommasktogravity(int);
 static int ximopen(Display *);
@@ -193,7 +186,6 @@ static void selrequest(XEvent *);
 static void setsel(char *, Time);
 static void mousesel(XEvent *, int);
 static void mousereport(XEvent *);
-static char *kmap(KeySym, uint);
 static int match(uint, uint);
 
 static void run(int);
@@ -225,6 +217,7 @@ static void (*handler[LASTEvent])(XEvent *) = {
 /* Globals */
 static DC dc;
 static struct { char label[8]; unsigned char owned[256]; } hex;
+static struct { wchar_t *text; int len, caret; } preedit;
 /* One idle deadline for the text and cursor visible in the last frame. */
 static struct { double due; int text, cursor, cursoroff; } blink;
 typedef struct {
@@ -1307,6 +1300,64 @@ xunloadfonts(void)
 	xunloadfont(&dc.ibfont);
 }
 
+/* XIM delivers replacements indexed in characters, not UTF-8 bytes. */
+static int
+preeditdraw(XIC ic, XPointer client, XPointer data)
+{
+	XIMPreeditDrawCallbackStruct *d = (void *)data;
+	XIMText *t = d->text;
+	int first = d->chg_first, cut = d->chg_length;
+	int add = t ? t->length : 0;
+
+	if (t && !t->string.multi_byte) goto caret; /* feedback only */
+	if (first < 0 || first > preedit.len || cut < 0 || cut > preedit.len-first)
+		return 0;
+	int keep = preedit.len-cut;
+	if (add > INT_MAX-keep) return 0;
+	if (add > cut)
+		preedit.text = xrealloc(preedit.text, (size_t)(keep+add) * sizeof(wchar_t));
+	if (first+cut < preedit.len)
+		wmemmove(preedit.text+first+add, preedit.text+first+cut, keep-first);
+	if (add) {
+		wchar_t *dst = preedit.text+first;
+		if (t->encoding_is_wchar) wmemcpy(dst, t->string.wide_char, add);
+		else if (mbstowcs(dst, t->string.multi_byte, add) != (size_t)add)
+			wmemset(dst, L'\uFFFD', add);
+	}
+	preedit.len = keep+add;
+caret:
+	preedit.caret = d->caret;
+	LIMIT(preedit.caret, 0, preedit.len);
+	xrequestframe();
+	return 0;
+}
+
+static int
+preeditreset(XIC ic, XPointer client, XPointer data)
+{
+	free(preedit.text);
+	preedit.text = NULL;
+	preedit.len = preedit.caret = 0;
+	xrequestframe();
+	return -1; /* start callback: no length limit */
+}
+
+static int
+preeditcaret(XIC ic, XPointer client, XPointer data)
+{
+	XIMPreeditCaretCallbackStruct *c = (void *)data;
+	switch (c->direction) {
+	case XIMAbsolutePosition: preedit.caret = c->position; break;
+	case XIMForwardChar: if (preedit.caret < preedit.len) ++preedit.caret; break;
+	case XIMBackwardChar: if (preedit.caret) --preedit.caret; break;
+	default: break;
+	}
+	LIMIT(preedit.caret, 0, preedit.len);
+	c->position = preedit.caret;
+	xrequestframe();
+	return 0;
+}
+
 int
 ximopen(Display *dpy)
 {
@@ -1324,6 +1375,16 @@ ximopen(Display *dpy)
 	xw.ime.spotlist = XVaCreateNestedList(0, XNSpotLocation, &xw.ime.spot,
 	                                      NULL);
 
+	if (xw.ime.xic == NULL) {
+		XICCallback reset = {NULL, preeditreset}, draw = {NULL, preeditdraw}, caret = {NULL, preeditcaret};
+		XVaNestedList attrs = XVaCreateNestedList(0, XNPreeditStartCallback, &reset,
+		        XNPreeditDrawCallback, &draw, XNPreeditCaretCallback, &caret,
+		        XNPreeditDoneCallback, &reset, NULL);
+		xw.ime.xic = XCreateIC(xw.ime.xim, XNInputStyle, XIMPreeditCallbacks | XIMStatusNothing,
+		                       XNClientWindow, xw.win, XNDestroyCallback, &icdestroy,
+		                       XNPreeditAttributes, attrs, NULL);
+		XFree(attrs);
+	}
 	if (xw.ime.xic == NULL) {
 		xw.ime.xic = XCreateIC(xw.ime.xim, XNInputStyle,
 		                       XIMPreeditNothing | XIMStatusNothing,
@@ -1359,6 +1420,7 @@ ximdestroy(XIM xim, XPointer client, XPointer call)
 int
 xicdestroy(XIC xim, XPointer client, XPointer call)
 {
+	preeditreset(xim, client, call);
 	xw.ime.xic = NULL;
 	return 1;
 }
@@ -1452,7 +1514,7 @@ xinit(int cols, int rows)
 			PropModeReplace, (uchar *)&thispid, 1);
 
 	win.mode = MODE_NUMLOCK;
-	resettitle();
+	xresettitle();
 	xhints();
 	/* Only the hidden sizing bypasses the window manager. */
 	hidden.override_redirect = False;
@@ -1641,6 +1703,9 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 static int
 doublerails(XRectangle *rects, int arms, int x, int y, int w, int h, int t)
 {
+	/* Leave a margin outside both rails, even for a bold 7px cell. */
+	int gap = MAX(1, MIN(t, MIN(w,h)-2*t-2));
+	int offset[] = {-(t+gap+1)/2, 0, (t+gap)/2};
 	int n = 0;
 	for (int axis = 0; axis < 2; ++axis) {
 		int along = axis ? h : w, across = axis ? w : h;
@@ -1650,12 +1715,13 @@ doublerails(XRectangle *rects, int arms, int x, int y, int w, int h, int t)
 			if ((rail != 0) != (paired != 0)) continue;
 			for (int side = 1; side <= 2; side *= 2) {
 				if (!(sides & side)) continue;
-				int join = mid, near = side == 1 ? -t : t;
+				int endrail = 0, near = side == 1 ? -1 : 1;
 				if (rail && cross)
-					join += (cross & (rail < 0 ? 1 : 2)) ? near : -near;
+					endrail = (cross & (rail < 0 ? 1 : 2)) ? near : -near;
 				else if (cross && sides != 3)
-					join += cross == 3 ? near : -near;
-				int a = side == 1 ? 0 : join, b = center + rail*t;
+					endrail = cross == 3 ? near : -near;
+				int join = mid + offset[endrail+1];
+				int a = side == 1 ? 0 : join, b = center + offset[rail+1];
 				int length = side == 1 ? join+t : along-join;
 				rects[n++] = axis ? (XRectangle){x+b,y+a,t,length} : (XRectangle){x+a,y+b,length,t};
 			}
@@ -1667,7 +1733,7 @@ doublerails(XRectangle *rects, int arms, int x, int y, int w, int h, int t)
 
 /* Return the ink of one cell; Braille and double crossings need at most eight rectangles. */
 static int
-cellrects(XRectangle *rects, Rune u, int x, int y, int w, int h)
+cellrects(XRectangle *rects, Rune u, int x, int y, int w, int h, int stem)
 {
 	static const uchar bits[2][4] = {{1,2,4,64},{8,16,32,128}};
 	/* U+2596..259F quadrants on the same 2x4 grid as Braille. */
@@ -1677,12 +1743,12 @@ cellrects(XRectangle *rects, Rune u, int x, int y, int w, int h)
 		int arms = linearms[u-0x2500], heavy = arms >> 4;
 		if (BETWEEN(u,0x2550,0x256c)) {
 			int size = MIN(w,h);
-			if (size >= 3) return doublerails(rects, arms, x,y,w,h, MAX(1,(size+4)/8));
+			if (size >= 3) return doublerails(rects, arms, x,y,w,h, stem);
 			heavy = 0; /* Not enough pixels for a gap: draw a single stroke. */
 		}
 		for (int weight = 1; weight <= 2; ++weight) {
 			int a = weight == 1 ? arms & ~heavy : heavy;
-			int t = MIN(MIN(w,h), weight * MAX(1,(MIN(w,h)+4)/8));
+			int t = MIN(MIN(w,h), weight * stem);
 			int l = (w-t+1)/2, b = (h-t+1)/2;
 			if (a & 3) {
 				int start = a & 1 ? 0 : l;
@@ -1717,10 +1783,10 @@ cellrects(XRectangle *rects, Rune u, int x, int y, int w, int h)
 
 /* One quarter-ring with tangent ends; mirror it about the straight strokes. */
 static int
-cornerpoints(XPoint *p, Rune u, int x, int y, int w, int h)
+cornerpoints(XPoint *p, Rune u, int x, int y, int w, int h, int t)
 {
 	static const int arc[] = {0,8,29,62,100}; /* quarter circle at 22.5-degree steps */
-	int t = MAX(1,(MIN(w,h)+4)/8), l = (w-t+1)/2, b = (h-t+1)/2;
+	int l = (w-t+1)/2, b = (h-t+1)/2;
 	int dx = u == 0x256d || u == 0x2570 ? 1 : -1, dy = u <= 0x256e ? 1 : -1;
 	int endx = dx > 0 ? w-l : l+t, endy = dy > 0 ? h-b : b+t;
 	int r = MAX(t, MIN(endx,endy)-1), n = 0;
@@ -1760,22 +1826,27 @@ xdrawshade(const XftGlyphFontSpec *s, int len, Color *fg, Color *bg, int w, int 
 
 /* Shapes never extend outside their cells. */
 static void
-xdrawshapes(const XftGlyphFontSpec *specs, int len, Color *fg, Color *bg, int w, int h)
+xdrawshapes(InkRun *run)
 {
+	const XftGlyphFontSpec *specs = run->specs;
+	int len = run->len, w = run->width / len, h = win.ch;
+	int size = MIN(w,h), stem = MAX(1,(size+4)/8);
 	XRectangle rects[128];
-	XSetForeground(xw.dpy, dc.gc, fg->pixel);
+	if (boxdraw_bold && (run->mode & ATTR_BOLD) && size >= 7)
+		stem = MAX(stem+1, (3*stem+1)/2);
+	XSetForeground(xw.dpy, dc.gc, run->fg.pixel);
 	while (len) {
 		int n = 0;
 		do {
 			int used = 1;
 			if (BETWEEN(specs->glyph,0x2591,0x2593)) {
-				used = xdrawshade(specs, len, fg, bg, w, h);
+				used = xdrawshade(specs, len, &run->fg, &run->bg, w, h);
 			} else if (BETWEEN(specs->glyph,0x256d,0x2570)) {
 				XPoint points[14];
-				int count = cornerpoints(points, specs->glyph, specs->x, specs->y, w, h);
+				int count = cornerpoints(points, specs->glyph, specs->x, specs->y, w, h, stem);
 				XFillPolygon(xw.dpy, xw.buf, dc.gc, points, count, Nonconvex, CoordModeOrigin);
 			} else {
-				n += cellrects(rects+n, specs->glyph, specs->x, specs->y, w, h);
+				n += cellrects(rects+n, specs->glyph, specs->x, specs->y, w, h, stem);
 			}
 			specs += used;
 			len -= used;
@@ -1902,6 +1973,7 @@ xfillrun(InkRun *run, const XftGlyphFontSpec *specs, Glyph base, int len, int x,
 
 	*run = (InkRun){specs, fg, bg, winx, width, glyphhidden(base) ? 0 : len,
 	                base.mode & (ATTR_ULMASK|ATTR_STRUCK), base.ul};
+	if (len && !specs[0].font) run->mode |= base.mode & ATTR_BOLD;
 }
 
 static void
@@ -1921,7 +1993,7 @@ xdrawink(InkRun *run, int winy)
 	Color *fg = &run->fg;
 	if (!len) return;
 	if (!run->specs[0].font)
-		xdrawshapes(run->specs, len, fg, &run->bg, width/len, win.ch);
+		xdrawshapes(run);
 	else
 		XftDrawGlyphFontSpec(xw.draw, fg, run->specs, len);
 
@@ -1998,29 +2070,55 @@ cursorcontrast(Color preferred, Color alternate, double against, double ratio)
 	return (Color){WhitePixel(xw.dpy, xw.scr), {0xffff,0xffff,0xffff,0xffff}};
 }
 
+/* Both inputs are overlays. Borrow the cached row and invalidate it so the
+ * regular text renderer restores it on the next frame, even after a cancel. */
+static void
+xdrawpreview(int cx, int cy, Glyph g, const wchar_t *s, int n, int caret)
+{
+	int cols = paint.cols, start = 0, end = 0, width = 0;
+	/* Slide the view only until the caret fits, then clip at whole glyphs. */
+	while (end < n) {
+		int w = 1 + (wcwidth(s[end]) == 2);
+		if (end > caret && width+w > cols) break;
+		width += w;
+		++end;
+		while (width > cols) {
+			width -= 1 + (wcwidth(s[start]) == 2);
+			++start;
+		}
+	}
+	int left = MIN(cx, cols-width), x = left;
+	Line row = paint.cells + (size_t)cy * cols;
+	g.mode = (g.mode & ATTR_REVERSE) | ATTR_UNDERLINE;
+	g.ul = 0;
+	for (int i = start; i < end; ++i) {
+		row[x] = g;
+		row[x].u = s[i];
+		if (i == caret) row[x].mode ^= ATTR_REVERSE;
+		if (wcwidth(s[i]) == 2) {
+			row[x++].mode |= ATTR_WIDE;
+			row[x] = (Glyph){.mode = ATTR_WDUMMY};
+		}
+		++x;
+	}
+	xdrawspan(row, left, cy, x, 0);
+	paint.cursorrow = cy;
+	paint.safe[cy] = 0;
+}
+
 void
 xdrawcursor(int cx, int cy, Glyph g, int moved)
 {
 	int x = win.ox + cx * win.cw, y = win.oy + cy * win.ch;
 
 	if (hex.label[0]) {
-		/* Replace the cursor, not the underlying text. Keep the preview on
-		 * the same row even when the caret is at the right edge. */
-		Glyph letters[sizeof hex.label-1];
-		int n = strlen(hex.label), len = MIN(n, paint.cols);
-		int left = MIN(cx, paint.cols-len);
-		InkRun run;
-		g.mode = (g.mode & ATTR_REVERSE) | ATTR_UNDERLINE;
-		g.ul = 0;
-		for (int i = 0; i < len; ++i) {
-			g.u = hex.label[n-len+i];
-			letters[i] = g;
-		}
-		xmakeglyphfontspecs(xw.specbuf, letters, len, left, cy);
-		xdrawbackground(&run, xw.specbuf, g, len, left, cy);
-		xdrawforeground(&run, 1, left, left+len, cy);
-		paint.cursorrow = cy;
-		paint.safe[cy] = 0;
+		wchar_t label[sizeof hex.label];
+		int len = mbstowcs(label, hex.label, LEN(label)); /* ASCII */
+		xdrawpreview(cx, cy, g, label, len, len);
+		return;
+	}
+	if (preedit.len && IS_SET(MODE_FOCUSED)) {
+		xdrawpreview(cx, cy, g, preedit.text, preedit.len, preedit.caret);
 		return;
 	}
 	if (IS_SET(MODE_HIDE))
@@ -2095,6 +2193,73 @@ xsetenv(void)
 
 	snprintf(buf, sizeof(buf), "%lu", xw.win);
 	setenv("WINDOWID", buf, 1);
+}
+
+void
+xreportpixels(int cell)
+{
+	char buf[40];
+	int len = snprintf(buf, sizeof buf, "\033[%d;%d;%dt", cell ? 6 : 4,
+	                   cell ? win.ch : win.th, cell ? win.cw : win.tw);
+	ttywrite(buf, len, 0);
+}
+
+static struct {
+	XTextProperty name[2];
+	int mask;
+} titles[10];
+static int ntitles;
+
+static void
+freetitle(int i)
+{
+	XFree(titles[i].name[0].value);
+	XFree(titles[i].name[1].value);
+}
+
+void
+xresettitle(void)
+{
+	while (ntitles)
+		freetitle(--ntitles);
+	xsettitle(NULL);
+}
+
+void
+xstacktitle(int push, int which)
+{
+	Atom utf8[] = { xw.netwmiconname, xw.netwmname };
+	Atom legacy[] = { XA_WM_ICON_NAME, XA_WM_NAME };
+	int mask = which ? which : 3;
+
+	if (push) {
+		if (ntitles == LEN(titles)) {
+			freetitle(0);
+			--ntitles;
+			memmove(titles, titles + 1, ntitles * sizeof *titles);
+		}
+		memset(&titles[ntitles], 0, sizeof *titles);
+		titles[ntitles].mask = mask;
+		for (int i = 0; i < 2; ++i)
+			if (mask & (1 << i))
+				XGetTextProperty(xw.dpy, xw.win, &titles[ntitles].name[i], utf8[i]);
+		++ntitles;
+	} else if (ntitles) {
+		--ntitles;
+		for (int i = 0; i < 2; ++i) {
+			XTextProperty *p = &titles[ntitles].name[i];
+			if (mask & titles[ntitles].mask & (1 << i)) {
+				if (p->value) {
+					XSetTextProperty(xw.dpy, xw.win, p, utf8[i]);
+					XSetTextProperty(xw.dpy, xw.win, p, legacy[i]);
+				} else {
+					XDeleteProperty(xw.dpy, xw.win, utf8[i]);
+					XDeleteProperty(xw.dpy, xw.win, legacy[i]);
+				}
+			}
+		}
+		freetitle(ntitles);
+	}
 }
 
 void
@@ -2436,43 +2601,6 @@ match(uint mask, uint state)
 	return mask == XK_ANY_MOD || mask == (state & ~ignoremod);
 }
 
-char*
-kmap(KeySym k, uint state)
-{
-	Key *kp;
-	int i;
-
-	/* Check for mapped keys out of X11 function keys. */
-	for (i = 0; i < LEN(mappedkeys); i++) {
-		if (mappedkeys[i] == k)
-			break;
-	}
-	if (i == LEN(mappedkeys)) {
-		if ((k & 0xFFFF) < 0xFD00)
-			return NULL;
-	}
-
-	for (kp = key; kp < key + LEN(key); kp++) {
-		if (kp->k != k)
-			continue;
-
-		if (!match(kp->mask, state))
-			continue;
-
-		if (IS_SET(MODE_APPKEYPAD) ? kp->appkey < 0 : kp->appkey > 0)
-			continue;
-		if (IS_SET(MODE_NUMLOCK) && kp->appkey == 2)
-			continue;
-
-		if (IS_SET(MODE_APPCURSOR) ? kp->appcursor < 0 : kp->appcursor > 0)
-			continue;
-
-		return kp->s;
-	}
-
-	return NULL;
-}
-
 static void
 mappingnotify(XEvent *ev)
 {
@@ -2565,7 +2693,7 @@ static void
 kpress(XKeyEvent *e, int action)
 {
 	KeySym ksym = NoSymbol;
-	char small[64], *buf = small, *customkey;
+	char small[64], *buf = small, legacy[32];
 	int len, flags = tkeyflags();
 	Rune c;
 	Status status;
@@ -2608,10 +2736,11 @@ kpress(XKeyEvent *e, int action)
 		goto done;
 	if (flags && kittysend(e, action, ksym, buf, len, flags))
 		goto done;
-	/* 2. custom keys from config.h */
-	if ((customkey = kmap(ksym, e->state))) {
+	/* 2. legacy function and navigation keys */
+	int n = legacykey(e, ksym, win.mode, legacy, sizeof legacy);
+	if (n) {
 		thistorybottom();
-		ttywrite(customkey, strlen(customkey), 1);
+		ttywrite(legacy, n, 1);
 		goto done;
 	}
 

@@ -31,6 +31,83 @@ def load_layout(symbols, extra=''):
     sp.run(['xkbcomp','-w','0','-',os.environ['DISPLAY']],input=spec.encode(),check=True)
 
 
+def legacy_matrix(expect, modes, send):
+    import curses
+    from pathlib import Path
+    import tempfile
+
+    # Compare against this checkout's compiled terminfo, not the host's entry.
+    with tempfile.TemporaryDirectory() as tmp:
+        sp.run(['tic','-x','-o',tmp,str(Path(__file__).resolve().parents[2]/'st.info')],check=True)
+        old=os.environ.get('TERMINFO');os.environ['TERMINFO']=tmp
+        try:curses.setupterm('st-256color')
+        finally:
+            if old is None:os.environ.pop('TERMINFO')
+            else:os.environ['TERMINFO']=old
+    nav=[('Insert','2~','kich1','kIC'),('Delete','3~','kdch1','kDC'),
+         ('Prior','5~','kpp','kPRV'),('Next','6~','knp','kNXT'),
+         ('Home','1H','khome','kHOM'),('End','1F','kend','kEND'),
+         ('Up','1A','kcuu1','kUP'),('Down','1B','kcud1','kDN'),
+         ('Left','1D','kcub1','kLFT'),('Right','1C','kcuf1','kRIT')]
+    fn=[(f'F{i}',code,'', '') for i,code in enumerate(
+        ('1P','1Q','1R','1S','15~','17~','18~','19~','20~','21~','23~','24~'),1)]
+    keys=nav+fn+[('KP_'+name,code,cap,shift) for name,code,cap,shift in nav]
+    modifiers=('Shift_L','Alt_L','Control_L','Super_L')
+    def chord(name, mask=0):
+        held=[key for i,key in enumerate(modifiers) if mask & (1<<i)]
+        send(*[(key,1) for key in held],(name,1),(name,0),*[(key,0) for key in reversed(held)])
+    # Default XKB function-key bindings, before disabling VT switching for the matrix.
+    for name,mask,want in [('F2',5,b'\x1b[1;6Q'),('F4',3,b'\x1b[1;4S'),('F1',8,b'\x1b[1;9P')]:
+        expect(want,lambda:chord(name,mask))
+    # Do not let the X server consume Ctrl+Alt+Fn as VT switches.
+    load_layout('us',' '.join(f'replace key <FK{i:02}> {{ type="ONE_LEVEL", [ F{i} ] }};' for i in range(1,13)))
+    count=0
+    for cursor in (False,True):
+        for keypad in (False,True):
+            assert modes(b'\x1b[?1049h'+(b'\x1b[?1h' if cursor else b'\x1b[?1l')+(b'\x1b=' if keypad else b'\x1b>')+b'\x1b[?u')==[0]
+            for mask in range(16):
+                cases=[]
+                for name,code,cap,shift in keys:
+                    if name=='Insert' and mask==1:continue # local paste
+                    base,end=code[:-1],code[-1]
+                    kpapp=keypad and not mask and name in ('KP_Up','KP_Down','KP_Left','KP_Right')
+                    if mask:want=f'\x1b[{base};{mask+1}{end}'.encode()
+                    elif kpapp:want=b'\x1bO'+dict(KP_Up=b'x',KP_Down=b'r',KP_Left=b't',KP_Right=b'v')[name]
+                    elif end=='~':want=f'\x1b[{code}'.encode()
+                    else:want=f'\x1b{"O" if cursor or name.startswith("F") else "["}{end}'.encode()
+                    if name.startswith('F'):
+                        index={0:0,1:12,4:24,5:36,2:48,3:60}.get(mask)
+                        if index is not None and index+int(name[1:])<=63:
+                            assert curses.tigetstr(f'kf{index+int(name[1:])}')==want
+                    elif mask and mask<8:
+                        assert curses.tigetstr(shift+(str(mask+1) if mask!=1 else ''))==want
+                    elif not mask and cursor and not kpapp:
+                        assert curses.tigetstr(cap)==want
+                    cases.append((name,want))
+                expect(b''.join(want for _,want in cases),lambda:[chord(name,mask) for name,_ in cases])
+                count+=len(cases)
+    assert modes(b'\x1b[?1049l\x1b[?1l\x1b>\x1b[?u')==[0]
+    # Without the alternate screen, Shift+PageUp/Down belong to history.
+    expect(b'',lambda:[chord(name,1) for name in ('Prior','Next')])
+    # Legacy control characters and numeric keypad remain ordinary text.
+    for name,mask,want in [('BackSpace',0,b'\x7f'),('BackSpace',4,b'\x08'),
+        ('BackSpace',2,b'\x1b\x7f'),('BackSpace',6,b'\x1b\x08'),
+        ('Return',2,b'\x1b\r'),('Tab',1,b'\x1b[Z'),('KP_Enter',0,b'\r')]:
+        expect(want,lambda:chord(name,mask))
+    chord('Num_Lock')
+    expect(b'1+.',lambda:[chord(k) for k in ('KP_1','KP_Add','KP_Decimal')])
+    assert modes(b'\x1b=\x1b[?u')==[0]
+    expect(b'1+.\x1bOM',lambda:[chord(k) for k in ('KP_1','KP_Add','KP_Decimal','KP_Enter')])
+    chord('Num_Lock',5) # st's internal application keypad override
+    chord('Num_Lock')   # the XKB Num Lock also toggled, restore numeric keys
+    expect(b'\x1bOq\x1bOk\x1bOn',lambda:[chord(k) for k in ('KP_1','KP_Add','KP_Decimal')])
+    chord('Num_Lock',5)
+    expect(b'\x1bOu',lambda:chord('KP_Begin'))
+    assert modes(b'\x1b>\x1b[?u')==[0]
+    load_layout('us')
+    return count
+
+
 def check(lib,sock,strict):
     # Reinstall the same fixed evdev/pc105 map, varying only the order of groups.
     results=[]
@@ -153,6 +230,7 @@ def check(lib,sock,strict):
             assert modes(keypad_mode+query)==[0]
             for name in ('Delete','KP_Delete'):
                 expect(b'\x1b[3~',lambda:tap(name))
+        results[-1]['legacy_matrix']=legacy_matrix(expect,modes,send)
         # These pairs share one byte in legacy mode. Check both sides of negotiation.
         pairs = [('Tab','i',105,b'\t'), ('Return','m',109,b'\r'), ('Escape','bracketleft',91,b'\x1b')]
         def ctrl(name):

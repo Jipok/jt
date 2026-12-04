@@ -2,6 +2,9 @@ vt emulation
 ------------
 
 * double-height support
+* OSC 8 hyperlinks: start with HTTP(S) labels, using the existing Ctrl+click
+  (Ctrl+Shift+click when an application captures the mouse). Preserve targets
+  through scrollback and reflow; overwritten labels must not open stale targets.
 
 code & interface
 ----------------

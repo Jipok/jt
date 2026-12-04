@@ -119,8 +119,6 @@ size_t ttyread(void);
 void ttyresize(int, int);
 void ttywrite(const char *, size_t, int);
 
-void resettitle(void);
-
 void selclear(void);
 void selinit(void);
 void selstart(int, int, int);

@@ -310,7 +310,7 @@ def underline_ink(lib, sock, cw, ch):
     return dict(cell=[cw,ch], bright=len(ink), covered=len(ink & stripe),
                 bottom_gap=ch-1-max(stripe)//w)
 
-def check(lib, sock, cw, ch):
+def check(lib, sock, cw, ch, *, boxdraw_bold=True):
     blue, red = 0x1020f0, 0xf01020
     def write(data, active):
         sock.send(data)
@@ -428,6 +428,16 @@ def check(lib, sock, cw, ch):
         assert profiles(8+s)==shapes[s-1],('phase shift',s)
         assert 0xff0000 in pixels(8+s,6) and 0xff0000 not in pixels(8+s,5)
     nextframe()
+    # Put both weights in one row. Frame strokes change; filled shapes do not.
+    shapes='─━═╭▌░⣿⡇'
+    frame(at(6,2)+ESC+b'22m'+shapes.encode()+ESC+b'1m'+shapes.encode()+ESC+b'22m')
+    for i,u in enumerate(shapes,2):
+        normal,bold=pixels(6,i),pixels(6,i+len(shapes))
+        if u in '─━═╭' and boxdraw_bold and min(cw,ch)>=7:
+            assert sum(bold)>sum(normal),(u,'missing bold stroke')
+        else:
+            assert normal==bold,(u,'unexpected change in weight')
+    nextframe()
     # Compare each arm with a canonical straight stroke, independently of the C table.
     lines=''.join(chr(0x2500+i) for i in [*range(4),*range(12,76),*range(116,128)])
     def check_lines():
@@ -457,18 +467,19 @@ def check(lib, sock, cw, ch):
     for style in (b'0',b'1'):
         frame(at(6,2)+ESC+style+b';38;2;255;255;255;48;2;0;0;0m'+lines.encode()+ESC+b'0m')
         check_lines();nextframe()
-    # Rounded corners must meet the straight strokes, but omit the square elbow.
+    # Compare each arc with the matching square corner at the same weight.
     for style in (b'0',b'1'):
-        glyphs='─│╭╮╯╰'
+        glyphs='─│╭╮╯╰┌┐┘└'
         frame(at(6,2)+ESC+style+b';38;2;255;255;255;48;2;0;0;0m'+glyphs.encode()+ESC+b'0m')
         horizontal,vertical,*corners=[pixels(6,c) for c in range(2,2+len(glyphs))]
-        for img,right,down in zip(corners,(1,0,0,1),(1,1,0,0)):
+        for img,square,right,down in zip(corners[:4],corners[4:],(1,0,0,1),(1,1,0,0)):
             assert img[cw-1::cw]==[v*right for v in horizontal[cw-1::cw]]
             assert img[::cw]==[v*(1-right) for v in horizontal[::cw]]
             assert img[-cw:]==[v*down for v in vertical[-cw:]]
             assert img[:cw]==[v*(1-down) for v in vertical[:cw]]
-            cross=[i for i,(a,b) in enumerate(zip(horizontal,vertical)) if a and b]
-            assert all(img[i]==0 for i in cross),'square elbow instead of arc'
+            if style==b'0':
+                assert not any(v for a,b,v in zip(horizontal,vertical,img) if a and b)
+            assert img!=square,'square elbow instead of arc'
             # Thin staircase arcs may use diagonal (8-connected) pixel steps.
             ink={i for i,v in enumerate(img) if v};stack=[ink.pop()]
             while stack:

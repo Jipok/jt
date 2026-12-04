@@ -141,6 +141,14 @@ screen history instead.
 Typing a key for the application returns to live output. The alternate screen
 has no saved history and receives the page keys normally. The historyrows
 setting limits retained rows (default 2000); 0 disables history.
+.SH SIZE REPORTS
+CSI 14 t reports the text grid size in pixels (excluding window padding),
+CSI 16 t reports a cell's size in pixels, and CSI 18 t reports rows and columns.
+.SH TITLES
+CSI 22 t saves the window and icon titles; CSI 23 t restores them.
+An optional parameter of 1 selects only the icon title, and 2 selects only
+the window title. The stack retains up to ten entries. A full reset (RIS)
+discards all saved titles.
 .SH ENVIRONMENT
 .TP
 .B ST_FRAME_HZ

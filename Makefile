@@ -19,7 +19,7 @@ st.o: config.h st.h win.h reflow.h
 reflow.o: st.h reflow.h
 x.o: arg.h config.h st.h win.h monitor.h keyboard.h dnd.h
 dnd.o: st.h dnd.h
-keyboard.o: st.h keyboard.h
+keyboard.o: st.h win.h keyboard.h
 monitor.o: monitor.h
 
 $(OBJ): config.h config.mk

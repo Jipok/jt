@@ -9,6 +9,7 @@
 #include <X11/XF86keysym.h>
 #include <xkbcommon/xkbcommon.h>
 #include "st.h"
+#include "win.h"
 #include "keyboard.h"
 
 static struct {
@@ -168,6 +169,65 @@ functionkey(KeySym sym, char *end)
 	if (BETWEEN(sym,XK_F13,XK_F35)) return 57376 + sym-XK_F13;
 	if (BETWEEN(sym,XK_KP_0,XK_KP_9)) return 57399 + sym-XK_KP_0;
 	return 0;
+}
+
+/* Legacy xterm keys share the CSI base codes with Kitty Keyboard. */
+int
+legacykey(XKeyEvent *ev, KeySym sym, unsigned mode, char *out, size_t size)
+{
+	unsigned code, mods, s = ev->state;
+	char end = 'u';
+
+	if (sym < 0xfd00 || sym > 0xffff)
+		return 0;
+	if (!keymap.valid) loadkeys(ev->display);
+	mods = !!(s & ShiftMask) | (!!(s & keymap.alt) << 1) |
+	       (!!(s & ControlMask) << 2) | (!!(s & keymap.super) << 3);
+
+	/* Preserve the VT application keypad for unmodified keys. */
+	if (mode & MODE_APPKEYPAD && !mods) {
+		switch (sym) {
+		case XK_KP_Up: return snprintf(out, size, "\033Ox");
+		case XK_KP_Down: return snprintf(out, size, "\033Or");
+		case XK_KP_Left: return snprintf(out, size, "\033Ot");
+		case XK_KP_Right: return snprintf(out, size, "\033Ov");
+		case XK_KP_Begin: return snprintf(out, size, "\033Ou");
+		case XK_KP_Enter: return snprintf(out, size, "\033OM");
+		}
+		if (!(mode & MODE_NUMLOCK) && BETWEEN(sym, XK_KP_Multiply, XK_KP_9))
+			return snprintf(out, size, "\033O%c", 'j' + (int)(sym - XK_KP_Multiply));
+	}
+	if (BETWEEN(sym, XK_KP_Home, XK_KP_End))
+		sym = XK_Home + sym - XK_KP_Home;
+	else if (sym == XK_KP_Insert) sym = XK_Insert;
+	else if (sym == XK_KP_Delete) sym = XK_Delete;
+	else if (sym == XK_KP_Enter) sym = XK_Return;
+
+	if (sym == XK_Return || sym == XK_BackSpace)
+		return snprintf(out, size, "%s%c", mods & 2 ? "\033" : "",
+		                sym == XK_Return ? '\r' : mods & 4 ? '\b' : '\177');
+	if (sym == XK_ISO_Left_Tab || (sym == XK_Tab && (mods & 1)))
+		return snprintf(out, size, "\033[Z");
+	/* X11 function-key aliases used by older keyboard layouts. */
+	if (BETWEEN(sym, XK_F13, XK_F24)) {
+		mods |= 1;
+		sym -= 12;
+	} else if (BETWEEN(sym, XK_F25, XK_F35)) {
+		mods |= 4;
+		sym -= 24;
+	}
+
+	code = functionkey(sym, &end);
+	/* Legacy F3 is SS3 R, not Kitty's CSI 13~. */
+	if (sym == XK_F3) { code = 1; end = 'R'; }
+	if (sym == XK_KP_Begin) { code = 1; end = 'E'; }
+	if (!code || end == 'u') return 0;
+	if (mods)
+		return snprintf(out, size, "\033[%u;%u%c", code, mods + 1, end);
+	if (end == '~')
+		return snprintf(out, size, "\033[%u~", code);
+	return snprintf(out, size, "\033%c%c",
+	                BETWEEN(sym, XK_F1, XK_F4) || (mode & MODE_APPCURSOR) ? 'O' : '[', end);
 }
 
 static int
