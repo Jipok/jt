@@ -54,12 +54,14 @@ def run(sock,scene,hz,seconds,cols,rows):
     elif scene=='round-frames':
         # Thirty panels whose four corners must join the straight edges.
         table=b''.join(at(2+i,2)+(row*10).encode() for i,row in enumerate(('╭───╮ ','│   │ ','╰───╯ ')*3))
+    elif scene=='underline-rows':
+        table=b''.join(at(2+i,2)+ESC+f'4:{i%5+1}m'.encode()+b'status  '*9 for i in range(10))
     elif scene=='shade-grid':
         row=('░'*8+'▒'*8+'▓'*8+'░▒▓'*2+'▒▓')*2
         table=b''.join(at(2+i,2)+row.encode() for i in range(9))
     def frame(t):
         if scene=='cyrillic-digit':return at(2,cols-1)+str(t%10).encode()
-        if scene in ('frame-grid','double-grid','round-frames','shade-grid'):return ESC+(b'32m' if t%2 else b'33m')+table+RESET
+        if scene in ('frame-grid','double-grid','round-frames','shade-grid','underline-rows'):return ESC+(b'32m' if t%2 else b'33m')+table+RESET
         if scene=='braille-wave':
             # 64 columns of moving Braille bars, with blank cells above each bar.
             levels=[int(16+15*math.sin(j*.15+t*.1)) for j in range(min(cols-1,64))]
@@ -132,13 +134,13 @@ if __name__=='__main__':
     elif scene.startswith('bulk-'):
         from bulk_st import child
         child(sock,scene=='bulk-input',cols,rows)
-    elif scene=='sync':
+    elif scene in ('sync','underline-ink'):
         from sync_st import child
         child(sock)
     elif scene=='file-drop':
         from dnd_st import child
         child(sock)
-    elif scene=='keyboard':
+    elif scene in ('theme','keyboard'):
         from keys_st import key_child
         key_child(sock)
     elif scene.startswith('cava-'):

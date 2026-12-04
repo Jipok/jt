@@ -28,6 +28,38 @@ def child(sock):
             reply += os.read(0, 64)
         sock.send(reply)
 
+def origin(lib, cw, ch, bx, by, color):
+    # Locate the leading edge of a solid first cell; WM increments are not glyph metrics.
+    mx,my=bx//2+cw//2,by//2+ch//2
+    return (next(x for x in range(mx+1) if lib.sample(x,my)==color),
+            next(y for y in range(my+1) if lib.sample(mx,y)==color))
+
+def underline_ink(lib, sock, cw, ch):
+    """Count bright glyph pixels overwritten by a colored wave, not just antialias fringes."""
+    from workload import at
+    text=b'gjpqy'*8  # sample different positions within the period
+    color=ESC+b'0;38;2;255;255;255;48;2;0;0;0m'
+    wave=ESC+b'4:3;58:2::255:0:0m'
+    sock.send(BEGIN+ESC+b'?25l'+at(2)+color+text+at(3)+wave+text+
+              at(4)+b' '*len(text)+ESC+b'0m'+HOME+BLUE+END)
+    assert sock.recv(64)==ESC+b'?2026;2$y'
+    until=time.monotonic()+1
+    while lib.marker_pixel()!=0x1020f0:
+        if time.monotonic()>=until: raise RuntimeError('missing underline frame')
+        time.sleep(.002)
+    hints=(C.c_int*4)(); assert lib.grid_hints(hints)
+    ox,oy=origin(lib,cw,ch,*hints[:2],0x1020f0)
+    w=len(text)*cw
+    def row(n):
+        rgb=(C.c_uint*(w*ch))(); assert lib.rgb_rect(ox,oy+(n-1)*ch,w,ch,rgb)
+        return rgb
+    plain,marked,spaces=map(row,(2,3,4))
+    stripe={i for i,p in enumerate(spaces) if p==0xff0000}
+    ink={i for i,p in enumerate(plain) if (p>>8 & 255)>=128}
+    assert stripe and ink and all(v==(0xff0000 if i in stripe else plain[i]) for i,v in enumerate(marked))
+    return dict(cell=[cw,ch], bright=len(ink), covered=len(ink & stripe),
+                bottom_gap=ch-1-max(stripe)//w)
+
 def check(lib, sock, cw, ch):
     blue, red = 0x1020f0, 0xf01020
     def write(data, active):
@@ -95,12 +127,7 @@ def check(lib, sock, cw, ch):
     # A spinner stays a font glyph until an orthogonal Braille neighbor appears.
     hints=(C.c_int*4)(); assert lib.grid_hints(hints)
     bx,by,dx,dy=hints
-    def origin(color):
-        # Locate the leading edge of a solid first cell; the WM increments are not glyph metrics.
-        mx,my=bx//2+cw//2,by//2+ch//2
-        return (next(x for x in range(mx+1) if lib.sample(x,my)==color),
-                next(y for y in range(my+1) if lib.sample(mx,y)==color))
-    ox,oy=origin(blue)
+    ox,oy=origin(lib,cw,ch,bx,by,blue)
     def pixels(r,c):
         rgb=(C.c_uint*(cw*ch))()
         assert lib.rgb_rect(ox+(c-1)*cw,oy+(r-1)*ch,cw,ch,rgb)
@@ -114,6 +141,41 @@ def check(lib, sock, cw, ch):
         visible(red)
     def nextframe():
         write(HOME+BLUE, False); visible(blue)
+    # A colored underline is independent of the text, background and reverse video.
+    linecolor=at(5,2)+ESC+b'0;4;38:2::240:240:240;48;2;0;0;0;58:5:196m'
+    frame(linecolor+b'X'+ESC+b'58;2;12;34;56mX'+ESC+b'7mX'+ESC+b'27;59mX'+ESC+b'8;58:2::12:34:56mX'+ESC+b'0;38;2;240;240;240;48;2;0;0;0mX'+ESC+b'0m')
+    first,plain=pixels(5,2),pixels(5,7); stripe=[i for i,v in enumerate(first) if v==0xff0000]
+    assert len(stripe)==cw and any(plain) and all(v==plain[i] for i,v in enumerate(first) if i not in stripe)
+    for c,color in ((3,0x0c2238),(4,0x0c2238),(5,0xf0f0f0)):
+        img=pixels(5,c); assert all(img[i]==color for i in stripe),(c,color)
+    assert not any(pixels(5,6)), 'concealed underline visible'
+    nextframe(); frame(linecolor+ESC+b'58:2::1:2:3mX'+ESC+b'0m')
+    changed=pixels(5,2); assert all(changed[i]==0x010203 for i in stripe), 'color-only edit not published'
+    nextframe()
+    # RGB masks across an entire run, then across a one-cell recolor inside that run.
+    from itertools import groupby
+    span=15
+    def profiles(row):
+        buf=(C.c_uint*(span*cw*ch))()
+        assert lib.rgb_rect(ox+cw,oy+(row-1)*ch,span*cw,ch,buf)
+        return [tuple(y for y in range(ch) if buf[y*span*cw+x]) for x in range(span*cw)]
+    def styled(r,c,s):return at(r,c)+ESC+f'4:{s}m'.encode()
+    frame(b''.join(styled(8+s,2,s)+b' '*span+ESC+b'0m' for s in range(1,6)))
+    shapes=[profiles(8+s) for s in range(1,6)]
+    straight,double,wave,dots,dashes=shapes
+    assert len(set(straight))==1 and len(straight[0])==1
+    assert len(set(double))==1 and any(b>a+1 for a,b in zip(double[0],double[0][1:])), 'no double line'
+    assert all(wave) and len(set(wave))>=3 and max(abs(a[0]-b[0]) for a,b in zip(wave,wave[1:]))<=1,'broken wave'
+    def runs(cols):return [(k,len(list(g))) for k,g in groupby(map(bool,cols))][1:-1]
+    for cols in (dots,dashes):assert {k for k,_ in runs(cols)}=={True,False}
+    assert max(n for k,n in runs(dots) if k)<min(n for k,n in runs(dashes) if k)
+    nextframe()
+    # Redraw just the interior cells; the period must not restart at a span boundary.
+    frame(b''.join(styled(8+s,6,s)+ESC+b'58:5:196m   '+ESC+b'0m' for s in (3,4,5)))
+    for s in (3,4,5):
+        assert profiles(8+s)==shapes[s-1],('phase shift',s)
+        assert 0xff0000 in pixels(8+s,6) and 0xff0000 not in pixels(8+s,5)
+    nextframe()
     # Compare each arm with a canonical straight stroke, independently of the C table.
     lines=''.join(chr(0x2500+i) for i in [*range(4),*range(12,76),*range(116,128)])
     def check_lines():
@@ -279,7 +341,7 @@ def check(lib, sock, cw, ch):
     centered=os.getenv('BENCH_CENTERGRID')
     if centered is not None:
         assert (dx,dy)==(1,1)
-        ox,oy=origin(red)
+        ox,oy=origin(lib,cw,ch,bx,by,red)
         assert (ox,oy)==(bx//2+int(centered)*((cw-1)//2),by//2+int(centered)*((ch-1)//2))
         # Last pixel of cell (2,2), not (3,3), at the shifted origin.
         write(ESC+b'?1000h'+ESC+b'?1006h', False)

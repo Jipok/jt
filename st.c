@@ -51,6 +51,7 @@ enum term_mode {
 	MODE_ECHO        = 1 << 4,
 	MODE_PRINT       = 1 << 5,
 	MODE_UTF8        = 1 << 6,
+	MODE_THEME       = 1 << 7, /* unsolicited color preference reports */
 };
 
 enum cursor_movement {
@@ -152,6 +153,7 @@ typedef struct {
 	size_t len;            /* raw string length */
 	char priv;
 	int arg[ESC_ARG_SIZ];
+	char sub[ESC_ARG_SIZ];    /* a colon follows this SGR parameter */
 	int narg;              /* nb of args */
 	char mode[2];
 } CSIEscape;
@@ -202,7 +204,7 @@ static void tputc(Rune);
 static void treset(void);
 static void tscrollup(int, int, int);
 static void tscrolldown(int, int);
-static void tsetattr(const int *, int);
+static void tsetattr(void);
 static void tsetchar(Rune, const Glyph *, int, int);
 static void tsetdirt(int, int);
 static void tsetscroll(int, int);
@@ -213,7 +215,7 @@ static void tfulldirt(void);
 static void tcontrolcode(uchar );
 static void tdectest(char );
 static void tdefutf8(char);
-static int32_t tdefcolor(const int *, int *, int);
+static int32_t sgrcolor(const int *, int);
 static void tdeftran(char);
 static void tstrsequence(uchar);
 
@@ -1287,7 +1289,8 @@ csiparse(void)
 {
 	char *p = csiescseq.buf, *np;
 	long int v;
-	int sep = ';'; /* colon or semi-colon, but not both */
+	int sgr = csiescseq.len && csiescseq.buf[csiescseq.len-1] == 'm';
+	int sep = ';';
 
 	csiescseq.narg = 0;
 	if (*p == '?') {
@@ -1303,13 +1306,13 @@ csiparse(void)
 		np = NULL;
 		v = strtol(p, &np, 10);
 		if (np == p)
-			v = 0;
-		if (v == LONG_MAX || v == LONG_MIN)
+			v = sgr && csiescseq.narg && csiescseq.sub[csiescseq.narg-1] ? -1 : 0;
+		if (v > INT_MAX || v < INT_MIN || v == LONG_MAX || v == LONG_MIN)
 			v = -1;
+		csiescseq.sub[csiescseq.narg] = sgr && *np == ':';
 		csiescseq.arg[csiescseq.narg++] = v;
 		p = np;
-		if (sep == ';' && *p == ':')
-			sep = ':'; /* allow override to colon once */
+		if (*p == ':' || (sgr && *p == ';')) sep = *p;
 		if (*p != sep || csiescseq.narg == ESC_ARG_SIZ)
 			break;
 		p++;
@@ -1377,6 +1380,7 @@ tsetchar(Rune u, const Glyph *attr, int x, int y)
 	int vy = y + viewoffset();
 	if (vy < term.row) term.dirty[vy] = 1;
 	term.line[y][x] = *attr;
+	if (!(attr->mode & ATTR_ULMASK)) term.line[y][x].ul = 0;
 	term.line[y][x].u = u;
 }
 
@@ -1405,6 +1409,7 @@ tclearregion(int x1, int y1, int x2, int y2)
 			gp->fg = term.c.attr.fg;
 			gp->bg = term.c.attr.bg;
 			gp->mode = 0;
+			gp->ul = 0;
 			gp->u = ' ';
 		}
 	}
@@ -1459,75 +1464,54 @@ tdeleteline(int n)
 }
 
 int32_t
-tdefcolor(const int *attr, int *npar, int l)
+sgrcolor(const int *p, int n)
 {
-	int32_t idx = -1;
-	uint r, g, b;
-
-	switch (attr[*npar + 1]) {
-	case 2: /* direct color in RGB space */
-		if (*npar + 4 >= l) {
-			fprintf(stderr,
-				"erresc(38): Incorrect number of parameters (%d)\n",
-				*npar);
-			break;
-		}
-		r = attr[*npar + 2];
-		g = attr[*npar + 3];
-		b = attr[*npar + 4];
-		*npar += 4;
-		if (!BETWEEN(r, 0, 255) || !BETWEEN(g, 0, 255) || !BETWEEN(b, 0, 255))
-			fprintf(stderr, "erresc: bad rgb color (%u,%u,%u)\n",
-				r, g, b);
-		else
-			idx = TRUECOLOR(r, g, b);
-		break;
-	case 5: /* indexed color */
-		if (*npar + 2 >= l) {
-			fprintf(stderr,
-				"erresc(38): Incorrect number of parameters (%d)\n",
-				*npar);
-			break;
-		}
-		*npar += 2;
-		if (!BETWEEN(attr[*npar], 0, 255))
-			fprintf(stderr, "erresc: bad fgcolor %d\n", attr[*npar]);
-		else
-			idx = attr[*npar];
-		break;
-	case 0: /* implemented defined (only foreground) */
-	case 1: /* transparent */
-	case 3: /* direct color in CMY space */
-	case 4: /* direct color in CMYK space */
-	default:
-		fprintf(stderr,
-		        "erresc(38): gfx attr %d unknown\n", attr[*npar]);
-		break;
-	}
-
-	return idx;
+	if (n == 2 && p[0] == 5 && BETWEEN(p[1], 0, 255)) return p[1];
+	if (n < 4 || p[0] != 2) return -1;
+	/* Colon RGB can include an empty or zero color-space ID. */
+	if (n == 5 && (p[1] == -1 || p[1] == 0)) { ++p; --n; }
+	if (n != 4 || !BETWEEN(p[1], 0, 255) || !BETWEEN(p[2], 0, 255) || !BETWEEN(p[3], 0, 255))
+		return -1;
+	return TRUECOLOR(p[1], p[2], p[3]);
 }
 
 void
-tsetattr(const int *attr, int l)
+tsetattr(void)
 {
-	int i;
-	int32_t idx;
-
-	for (i = 0; i < l; i++) {
-		switch (attr[i]) {
+	const int *attr = csiescseq.arg;
+	int l = csiescseq.narg;
+	for (int i = 0; i < l; ++i) {
+		int first = i, op = attr[i];
+		while (i+1 < l && csiescseq.sub[i]) ++i;
+		if (op == 38 || op == 48 || op == 58) {
+			if (i == first && i+1 < l) {
+				/* Semicolon colors consume the mode and its components. */
+				int n = attr[i+1] == 2 ? 4 : attr[i+1] == 5 ? 2 : 1;
+				i += MIN(n, l-i-1);
+			}
+			int32_t idx = sgrcolor(attr+first+1, i-first);
+			if (idx >= 0) {
+				if (op == 38) term.c.attr.fg = idx;
+				else if (op == 48) term.c.attr.bg = idx;
+				else term.c.attr.ul = idx + 1;
+			}
+			continue;
+		}
+		if (i != first && op != 4) continue;
+		switch (op) {
 		case 0:
 			term.c.attr.mode &= ~(
 				ATTR_BOLD       |
 				ATTR_FAINT      |
 				ATTR_ITALIC     |
-				ATTR_UNDERLINE  |
+				ATTR_ULMASK     |
 				ATTR_BLINK      |
 				ATTR_REVERSE    |
 				ATTR_INVISIBLE  |
 				ATTR_STRUCK     );
 			term.c.attr.fg = defaultfg;
 			term.c.attr.bg = defaultbg;
+			term.c.attr.ul = 0;
 			break;
 		case 1:
 			term.c.attr.mode |= ATTR_BOLD;
@@ -1539,8 +1523,12 @@ tsetattr(const int *attr, int l)
 			term.c.attr.mode |= ATTR_ITALIC;
 			break;
 		case 4:
-			term.c.attr.mode |= ATTR_UNDERLINE;
+		case 21: {
+			int style = op == 21 ? 2 : first == i ? 1 : attr[first+1];
+			if (BETWEEN(style, 0, 5))
+				term.c.attr.mode = (term.c.attr.mode & ~ATTR_ULMASK) | (style * ATTR_UNDERLINE);
 			break;
+		}
 		case 5: /* slow blink */
 			/* FALLTHROUGH */
 		case 6: /* rapid blink */
@@ -1562,7 +1550,7 @@ tsetattr(const int *attr, int l)
 			term.c.attr.mode &= ~ATTR_ITALIC;
 			break;
 		case 24:
-			term.c.attr.mode &= ~ATTR_UNDERLINE;
+			term.c.attr.mode &= ~ATTR_ULMASK;
 			break;
 		case 25:
 			term.c.attr.mode &= ~ATTR_BLINK;
@@ -1576,25 +1564,14 @@ tsetattr(const int *attr, int l)
 		case 29:
 			term.c.attr.mode &= ~ATTR_STRUCK;
 			break;
-		case 38:
-			if ((idx = tdefcolor(attr, &i, l)) >= 0)
-				term.c.attr.fg = idx;
-			break;
 		case 39: /* set foreground color to default */
 			term.c.attr.fg = defaultfg;
-			break;
-		case 48:
-			if ((idx = tdefcolor(attr, &i, l)) >= 0)
-				term.c.attr.bg = idx;
 			break;
 		case 49: /* set background color to default */
 			term.c.attr.bg = defaultbg;
 			break;
-		case 58:
-			/* This starts a sequence to change the color of
-			 * "underline" pixels. We don't support that and
-			 * instead eat up a following "5;n" or "2;r;g;b". */
-			tdefcolor(attr, &i, l);
+		case 59:
+			term.c.attr.ul = 0;
 			break;
 		default:
 			if (BETWEEN(attr[i], 30, 37)) {
@@ -1717,6 +1694,9 @@ tsetmode(int priv, int set, const int *args, int narg)
 			case 1048: /* save/restore cursor (like DECSC/DECRC) */
 				tcursor((set) ? CURSOR_SAVE : CURSOR_LOAD);
 				break;
+			case 2031: /* color palette update notifications */
+				MODBIT(term.mode, set, MODE_THEME);
+				break;
 			case 2026: /* synchronized output */
 				xsyncupdate(set);
 				break;
@@ -1809,6 +1789,13 @@ keymode(void)
 }
 
 void
+treporttheme(int query)
+{
+	if (query || IS_SET(MODE_THEME))
+		ttywrite(xpreferdark() ? "\033[?997;1n" : "\033[?997;2n", 9, 0);
+}
+
+void
 csihandle(void)
 {
 	char buf[40];
@@ -1822,10 +1809,13 @@ csihandle(void)
 		/* die(""); */
 		break;
 	case '$': /* DECRQM */
-		if (!csiescseq.priv || csiescseq.mode[1] != 'p' ||
-		    csiescseq.narg != 1 || csiescseq.arg[0] != 2026)
+		if (!csiescseq.priv || csiescseq.mode[1] != 'p' || csiescseq.narg != 1)
 			goto unknown;
-		len = snprintf(buf, sizeof(buf), "\033[?2026;%d$y", xsyncactive() ? 1 : 2);
+		int mode = csiescseq.arg[0], active;
+		if (mode == 2026) active = xsyncactive();
+		else if (mode == 2031) active = IS_SET(MODE_THEME);
+		else goto unknown;
+		len = snprintf(buf, sizeof(buf), "\033[?%d;%d$y", mode, active ? 1 : 2);
 		ttywrite(buf, len, 0);
 		break;
 	case '@': /* ICH -- Insert <n> blank char */
@@ -1993,9 +1983,13 @@ csihandle(void)
 		tsetmode(csiescseq.priv, 1, csiescseq.arg, csiescseq.narg);
 		break;
 	case 'm': /* SGR -- Terminal attribute (color) */
-		tsetattr(csiescseq.arg, csiescseq.narg);
+		tsetattr();
 		break;
 	case 'n': /* DSR -- Device Status Report */
+		if (csiescseq.priv && csiescseq.arg[0] == 996 && csiescseq.narg == 1) {
+			treporttheme(1);
+			break;
+		}
 		switch (csiescseq.arg[0]) {
 		case 5: /* Status Report "OK" `0n` */
 			ttywrite("\033[0n", sizeof("\033[0n") - 1, 0);
@@ -2170,6 +2164,7 @@ strhandle(void)
 			} else if (xsetcolorname(j, p)) {
 				if (par == 104 && narg <= 1) {
 					xloadcols();
+					tfulldirt();
 					return; /* color reset without parameter */
 				}
 				fprintf(stderr, "erresc: invalid color j=%d, p=%s\n",

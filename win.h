@@ -32,6 +32,7 @@ void xdrawcursor(int, int, Glyph, int, int, Glyph);
 void xdrawline(Line, int);
 void xfinishdraw(const int *, int);
 void xloadcols(void);
+int xpreferdark(void);
 int xsetcolorname(int, const char *);
 int xgetcolor(int, unsigned char *, unsigned char *, unsigned char *);
 void xseticontitle(char *);

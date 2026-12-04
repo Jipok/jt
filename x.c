@@ -9,6 +9,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <libgen.h>
+#include <X11/Xresource.h>
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
 #include <X11/cursorfont.h>
@@ -146,8 +147,8 @@ typedef struct {
 
 /* Drawing Context */
 typedef struct {
-	Color *col;
-	size_t collen;
+	Color col[MAX(LEN(colorname), 256)], base[MAX(LEN(colorname), 256)];
+	uchar override[MAX(LEN(colorname), 256)]; /* OSC owns col[i] only while set */
 	Font font, bfont, ifont, ibfont;
 	FcPattern *basepattern; /* unmodified request for on-demand variants */
 	GC gc;
@@ -220,10 +221,6 @@ static void (*handler[LASTEvent])(XEvent *) = {
  */
 /*	[SelectionClear] = selclear_, */
 	[SelectionNotify] = selnotify,
-/*
- * PropertyNotify is only turned on when there is some INCR transfer happening
- * for the selection retrieval.
- */
 	[PropertyNotify] = propnotify,
 	[SelectionRequest] = selrequest,
 };
@@ -539,10 +536,8 @@ bpress(XEvent *e)
 void
 propnotify(XEvent *e)
 {
-	XPropertyEvent *xpev;
+	XPropertyEvent *xpev = &e->xproperty;
 	Atom clipboard = XInternAtom(xw.dpy, "CLIPBOARD", 0);
-
-	xpev = &e->xproperty;
 	if (xpev->state == PropertyNewValue &&
 			(xpev->atom == XA_PRIMARY ||
 			 xpev->atom == clipboard)) {
@@ -873,33 +868,106 @@ xloadcolor(int i, const char *name, Color *ncolor)
 void
 xloadcols(void)
 {
-	int i;
-	static int loaded;
-	Color *cp;
-
-	if (loaded) {
-		memset(paint.safe, 0, paint.rows);
-		for (cp = dc.col; cp < &dc.col[dc.collen]; ++cp)
-			XftColorFree(xw.dpy, xw.vis, xw.cmap, cp);
-	} else {
-		dc.collen = MAX(LEN(colorname), 256);
-		dc.col = xmalloc(dc.collen * sizeof(Color));
+	for (int i = 0; i < LEN(dc.col); ++i) {
+		if (dc.override[i]) XftColorFree(xw.dpy, xw.vis, xw.cmap, &dc.col[i]);
+		dc.col[i] = dc.base[i];
+		dc.override[i] = 0;
 	}
+	if (paint.rows) memset(paint.safe, 0, paint.rows);
+}
 
-	for (i = 0; i < dc.collen; i++)
-		if (!xloadcolor(i, NULL, &dc.col[i])) {
-			if (colorname[i])
-				die("could not allocate color '%s'\n", colorname[i]);
-			else
-				die("could not allocate color %d\n", i);
+static const char *
+resource(XrmDatabase db, const char *key)
+{
+	char name[256], class[256], *type;
+	XrmValue value;
+	snprintf(name, sizeof name, "%s.%s", opt_name ? opt_name : "st", key);
+	snprintf(class, sizeof class, "%s.%c%s", opt_class ? opt_class : "St", key[0]-'a'+'A', key+1);
+	return db && XrmGetResource(db, name, class, &type, &value) ? value.addr : NULL;
+}
+
+static double
+resnumber(XrmDatabase db, const char *key, double fallback, double min, double max, int integer)
+{
+	const char *s = resource(db, key);
+	if (!s) return fallback;
+	char *end;
+	double v = strtod(s, &end);
+	if (end != s && !*end && BETWEEN(v, min, max) && (!integer || v == floor(v))) return v;
+	fprintf(stderr, "st: ignoring invalid %s: %s\n", key, s);
+	return fallback;
+}
+
+static void
+xresources(int initial)
+{
+	Window root = RootWindow(xw.dpy, 0); /* RESOURCE_MANAGER belongs to screen zero */
+	Atom type;
+	int format, changed = 0;
+	unsigned long count, rest;
+	unsigned char *raw = NULL;
+	int rc = XGetWindowProperty(xw.dpy, root, XA_RESOURCE_MANAGER, 0, 1<<18, False,
+	    XA_STRING, &type, &format, &count, &rest, &raw);
+	XrmDatabase db = NULL;
+	if (rc == Success && type == XA_STRING && format == 8 && !rest)
+		db = XrmGetStringDatabase((char *)raw);
+	else if (rc != Success || type != None) {
+		fprintf(stderr, "st: cannot read RESOURCE_MANAGER\n");
+		if (!initial) { XFree(raw); return; }
+	}
+	XFree(raw);
+	if (initial && db) {
+		const char *s = resource(db, "font");
+		if (s && *s && !opt_font) font = xstrdup(s);
+		borderpx = resnumber(db, "borderpx", borderpx, 0, 256, 1);
+		centergrid = resnumber(db, "centergrid", centergrid, 0, 1, 1);
+		historyrows = resnumber(db, "historyrows", historyrows, 0, 1000000, 1);
+		cwscale = resnumber(db, "cwscale", cwscale, .25, 4, 0);
+		chscale = resnumber(db, "chscale", chscale, .25, 4, 0);
+	}
+	for (int i = 0; i < LEN(dc.base); ++i) {
+		char key[24];
+		const char *s = NULL;
+		if (i == defaultfg) s = resource(db, "foreground");
+		else if (i == defaultbg) s = resource(db, "background");
+		else if (i == defaultcs) s = resource(db, "cursorColor");
+		else if (i < 16) {
+			snprintf(key, sizeof key, "color%d", i);
+			s = resource(db, key);
+		} else if (!initial) continue;
+		Color c;
+		if (!xloadcolor(i, s, &c)) {
+			fprintf(stderr, "st: invalid color %s at index %d\n", s ? s : "(default)", i);
+			if (!initial) continue;
+			if (!xloadcolor(i, NULL, &c)) die("cannot allocate default color %d\n", i);
 		}
-	loaded = 1;
+		if (!initial) {
+			changed |= memcmp(&dc.base[i].color, &c.color, sizeof c.color) != 0;
+			XftColorFree(xw.dpy, xw.vis, xw.cmap, &dc.base[i]);
+		}
+		dc.base[i] = c;
+		if (!dc.override[i]) dc.col[i] = c;
+	}
+	if (db) XrmDestroyDatabase(db);
+	if (changed) {
+		memset(paint.safe, 0, paint.rows);
+		redraw();
+		treporttheme(0);
+	}
+}
+
+int
+xpreferdark(void)
+{
+	/* Classify the configured background, never an application's OSC override. */
+	XRenderColor c = dc.base[defaultbg].color;
+	return 299*c.red + 587*c.green + 114*c.blue < 32768*1000;
 }
 
 int
 xgetcolor(int x, unsigned char *r, unsigned char *g, unsigned char *b)
 {
-	if (!BETWEEN(x, 0, dc.collen - 1))
+	if (!BETWEEN(x, 0, (int)LEN(dc.col) - 1))
 		return 1;
 
 	*r = dc.col[x].color.red >> 8;
@@ -914,14 +982,15 @@ xsetcolorname(int x, const char *name)
 {
 	Color ncolor;
 
-	if (!BETWEEN(x, 0, dc.collen - 1))
+	if (!BETWEEN(x, 0, (int)LEN(dc.col) - 1))
 		return 1;
 
-	if (!xloadcolor(x, name, &ncolor))
+	if (name && !xloadcolor(x, name, &ncolor))
 		return 1;
 
-	XftColorFree(xw.dpy, xw.vis, xw.cmap, &dc.col[x]);
-	dc.col[x] = ncolor;
+	if (dc.override[x]) XftColorFree(xw.dpy, xw.vis, xw.cmap, &dc.col[x]);
+	dc.override[x] = name != NULL;
+	dc.col[x] = name ? ncolor : dc.base[x];
 	memset(paint.safe, 0, paint.rows);
 
 	return 0;
@@ -1244,12 +1313,12 @@ xinit(int cols, int rows)
 	if (!FcInit())
 		die("could not init fontconfig.\n");
 
+	xw.cmap = XDefaultColormap(xw.dpy, xw.scr);
+	XrmInitialize();
+	XSelectInput(xw.dpy, RootWindow(xw.dpy, 0), PropertyChangeMask);
+	xresources(1);
 	usedfont = (opt_font == NULL)? font : opt_font;
 	xloadfonts(usedfont, 0);
-
-	/* colors */
-	xw.cmap = XDefaultColormap(xw.dpy, xw.scr);
-	xloadcols();
 
 	/* adjust fixed window geometry */
 	win.w = 2 * borderpx + cols * win.cw;
@@ -1655,6 +1724,68 @@ xdrawshapes(const XftGlyphFontSpec *specs, int len, Color *fg, Color *bg, int w,
 	}
 }
 
+/* One period of the wave, dots or dashes, reused across colors and spans. */
+static Pixmap
+underlinestipple(int style, int t)
+{
+	static Pixmap masks[3];
+	static int scale;
+	if (scale != t) {
+		for (int i = 0; i < LEN(masks); ++i) {
+			if (masks[i]) XFreePixmap(xw.dpy, masks[i]);
+			masks[i] = None;
+		}
+		scale = t;
+	}
+	Pixmap *mask = &masks[style-3];
+	if (*mask) return *mask;
+	int w = (style == 3 ? 8 : style == 4 ? 3 : 5) * t;
+	int h = style == 3 ? 3*t : t, stride = DIVCEIL(w,8);
+	uchar *bits = xmalloc((size_t)stride*h);
+	memset(bits, 0, (size_t)stride*h);
+	for (int x = 0; x < w; ++x) {
+		int top = 0;
+		if (style == 3) top = lround(t * (1 - cos(6.283185307179586*x/w)));
+		else if (x >= (style == 4 ? t : 3*t)) break;
+		for (int y = top; y < top+t; ++y) bits[y*stride + x/8] |= 1 << (x%8);
+	}
+	*mask = XCreateBitmapFromData(xw.dpy, xw.win, (char *)bits, w, h);
+	free(bits);
+	return *mask;
+}
+
+static void
+xunderline(int style, Color *ink, int x, int y, int width)
+{
+	int t = MAX(1, (win.ch+8)/20);
+	int line = MIN(win.ch-1, (int)(dc.font.ascent * chscale)+1);
+	if (style == 1 || (win.ch < 3 && style <= 3)) {
+		XftDrawRect(xw.draw, ink, x, y+line, width, 1);
+		return;
+	}
+	int h = style <= 3 ? 3*t : t;
+	/* Set the wave against the bottom of the font's descent, within the cell. */
+	int offset = style == 3 ? dc.font.height-h : line-h/2;
+	int top = y + MAX(0, MIN(offset, win.ch-h));
+	if (style == 2) {
+		XftDrawRect(xw.draw, ink, x, top, width, t);
+		XftDrawRect(xw.draw, ink, x, top+2*t, width, t);
+		return;
+	}
+	/* Anchor the pattern to the grid, not to the current draw run. */
+	XGCValues gc = {.foreground=ink->pixel, .fill_style=FillStippled,
+	    .stipple=underlinestipple(style,t), .ts_x_origin=win.ox, .ts_y_origin=top};
+	XChangeGC(xw.dpy, dc.gc, GCForeground|GCFillStyle|GCStipple|GCTileStipXOrigin|GCTileStipYOrigin, &gc);
+	XFillRectangle(xw.dpy, xw.buf, dc.gc, x, top, width, h);
+	XSetFillStyle(xw.dpy, dc.gc, FillSolid);
+}
+
+static XRenderColor
+xrgb(uint32_t c)
+{
+	return (XRenderColor){TRUERED(c), TRUEGREEN(c), TRUEBLUE(c), 0xffff};
+}
+
 void
 xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, int y)
 {
@@ -1676,10 +1807,7 @@ xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, i
 	}
 
 	if (IS_TRUECOL(base.fg)) {
-		colfg.alpha = 0xffff;
-		colfg.red = TRUERED(base.fg);
-		colfg.green = TRUEGREEN(base.fg);
-		colfg.blue = TRUEBLUE(base.fg);
+		colfg = xrgb(base.fg);
 		XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &colfg, &truefg);
 		fg = &truefg;
 	} else {
@@ -1687,10 +1815,7 @@ xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, i
 	}
 
 	if (IS_TRUECOL(base.bg)) {
-		colbg.alpha = 0xffff;
-		colbg.green = TRUEGREEN(base.bg);
-		colbg.red = TRUERED(base.bg);
-		colbg.blue = TRUEBLUE(base.bg);
+		colbg = xrgb(base.bg);
 		XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &colbg, &truebg);
 		bg = &truebg;
 	} else {
@@ -1742,10 +1867,8 @@ xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, i
 		bg = temp;
 	}
 
-	if (base.mode & ATTR_BLINK && win.mode & MODE_BLINK)
-		fg = bg;
-
-	if (base.mode & ATTR_INVISIBLE)
+	int hidden = base.mode & ATTR_INVISIBLE || (base.mode & ATTR_BLINK && win.mode & MODE_BLINK);
+	if (hidden)
 		fg = bg;
 
 	/* Intelligent cleaning up of the borders. */
@@ -1778,9 +1901,18 @@ xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, i
 		XftDrawGlyphFontSpec(xw.draw, fg, specs, len);
 
 	/* Render underline and strikethrough. */
-	if (base.mode & ATTR_UNDERLINE) {
-		XftDrawRect(xw.draw, fg, winx, winy + dc.font.ascent * chscale + 1,
-				width, 1);
+	int style = (base.mode & ATTR_ULMASK) / ATTR_UNDERLINE;
+	if (style) {
+		Color rgb, *ink = fg;
+		if (base.ul && !hidden) {
+			uint32_t c = base.ul - 1;
+			if (IS_TRUECOL(c)) {
+				XRenderColor v = xrgb(c);
+				if (XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &v, &rgb)) ink = &rgb;
+			} else ink = &dc.col[c];
+		}
+		xunderline(style, ink, winx, winy, width);
+		if (ink == &rgb) XftColorFree(xw.dpy, xw.vis, xw.cmap, &rgb);
 	}
 
 	if (base.mode & ATTR_STRUCK) {
@@ -1819,7 +1951,7 @@ xdrawcursor(int cx, int cy, Glyph g, int ox, int oy, Glyph og)
 	/*
 	 * Select the right color for the right mode.
 	 */
-	g.mode &= ATTR_BOLD|ATTR_ITALIC|ATTR_UNDERLINE|ATTR_STRUCK|ATTR_WIDE;
+	g.mode &= ATTR_BOLD|ATTR_ITALIC|ATTR_ULMASK|ATTR_STRUCK|ATTR_WIDE;
 
 	if (IS_SET(MODE_REVERSE)) {
 		g.mode |= ATTR_REVERSE;
@@ -2537,6 +2669,10 @@ run(int ptyfd)
 		}
 		while (XPending(xw.dpy)) {
 			XNextEvent(xw.dpy, &ev);
+			if (ev.type == PropertyNotify && ev.xproperty.window == RootWindow(xw.dpy, 0)) {
+				if (ev.xproperty.atom == XA_RESOURCE_MANAGER) xresources(0);
+				continue;
+			}
 			if (monitorevent(&ev)) {
 				moved = 1;
 				continue;

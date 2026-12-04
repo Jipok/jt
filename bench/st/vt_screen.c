@@ -210,10 +210,27 @@ reflow_anchor(void)
 }
 
 static void
+underline(void)
+{
+	tnew(8, 3);
+	feed("\033[58:2::12:34:56;4:1mab\033[24mc\033[4md\033[58:5:256me\033[59mf\033[58;5;0mg\033[0mh");
+	Line line = term.line[0];
+	CHECK(line[2].mode == 0 && line[2].ul == 0);
+	for (int x=0; x<5; ++x) if (x!=2)
+		CHECK(line[x].mode == ATTR_UNDERLINE && line[x].ul == 1+TRUECOLOR(12,34,56));
+	CHECK(line[5].mode == ATTR_UNDERLINE && line[5].ul == 0);
+	CHECK(line[6].ul == 1 && line[7].mode == 0 && !line[7].ul && !term.c.attr.ul);
+	feed("\033[H\033[4:3mA\033[4;3mB\033[23;4:4mC\033[4:5mD\033[21mE\033[4:0mF");
+	CHECK(line[0].mode == 3*ATTR_UNDERLINE && line[1].mode == (ATTR_UNDERLINE|ATTR_ITALIC));
+	CHECK(line[2].mode == 4*ATTR_UNDERLINE && line[3].mode == 5*ATTR_UNDERLINE);
+	CHECK(line[4].mode == 2*ATTR_UNDERLINE && line[5].mode == 0);
+}
+
+static void
 reflow_spans(void)
 {
 	tnew(12, 6);
-	feed("H\r\n\033[1;31;44mab c界d \033[0m\r\nEND");
+	feed("H\r\n\033[1;4:3;58:5:137;31;44mab c界d \033[0m\r\nEND");
 	Glyph before[12];
 	memcpy(before, term.line[1], sizeof before);
 	tresize(5, 6);
@@ -224,7 +241,7 @@ reflow_spans(void)
 		Glyph g = term.line[1][x];
 		CHECK(g.u == before[x].u && g.mode == before[x].mode);
 		/* The invisible wide continuation has no rendered colours. */
-		if (!(g.mode & ATTR_WDUMMY)) CHECK(g.fg == before[x].fg && g.bg == before[x].bg);
+		if (!(g.mode & ATTR_WDUMMY)) CHECK(!ATTRCMP(g, before[x]));
 	}
 }
 
@@ -283,6 +300,7 @@ main(int argc, char **argv)
 		{"scrollback/viewport/eviction", scrollback, 0},
 		{"visible-reflow", visible_reflow, 1}, {"history-reflow", history_reflow, 1}, {"wide-reflow", reflow_wide, 1},
 		{"history-tail/braille", history_tail, 1},
+		{"underline/color", underline, 0},
 		{"mixed-size-history", reflow_sizes, 1}, {"styled-spans", reflow_spans, 1},
 		{"cursor/alt-reflow", reflow_cursor, 1}, {"history-anchor/selection", reflow_anchor, 1},
 	};

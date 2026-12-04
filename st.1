@@ -174,9 +174,15 @@ Optional output-specific font sizes in pixels can be set in outputfonts in
 config.h. Named profiles remember manual zoom for the lifetime of the window;
 unlisted outputs share the regular font and zoom. Refresh rate alone does not
 change the font.
-.B st
-can be customized by creating a custom config.h and (re)compiling the source
-code. This keeps it fast, secure and simple.
+X resources are read on startup. The default resource instance is st and
+class is St; override these with \-n and \-c. Use st.font (\-f wins),
+st.borderpx, st.centergrid (0 or 1), st.cwscale, st.chscale and st.historyrows
+for new windows. Palette keys st.color0 through st.color15, st.foreground,
+st.background and st.cursorColor also update in running windows when xrdb
+changes RESOURCE_MANAGER. An OSC color override lasts until the application
+resets it; the reset restores the current theme. Packaged examples are in
+PREFIX/share/st/themes. Load one with xrdb \-merge; no restart is needed.
+Other defaults and key bindings can be customized in config.h at build time.
 .SH AUTHORS
 See the LICENSE file for the authors.
 .SH LICENSE

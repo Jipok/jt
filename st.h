@@ -12,7 +12,7 @@
 #define DEFAULT(a, b)		(a) = (a) ? (a) : (b)
 #define LIMIT(x, a, b)		(x) = (x) < (a) ? (a) : (x) > (b) ? (b) : (x)
 #define ATTRCMP(a, b)		((a).mode != (b).mode || (a).fg != (b).fg || \
-				(a).bg != (b).bg)
+				(a).bg != (b).bg || (a).ul != (b).ul)
 #define TIMEDIFF(t1, t2)	((t1.tv_sec-t2.tv_sec)*1000 + \
 				(t1.tv_nsec-t2.tv_nsec)/1E6)
 #define MODBIT(x, set, bit)	((set) ? ((x) |= (bit)) : ((x) &= ~(bit)))
@@ -25,7 +25,6 @@ enum glyph_attribute {
 	ATTR_BOLD       = 1 << 0,
 	ATTR_FAINT      = 1 << 1,
 	ATTR_ITALIC     = 1 << 2,
-	ATTR_UNDERLINE  = 1 << 3,
 	ATTR_BLINK      = 1 << 4,
 	ATTR_REVERSE    = 1 << 5,
 	ATTR_INVISIBLE  = 1 << 6,
@@ -34,6 +33,8 @@ enum glyph_attribute {
 	ATTR_WIDE       = 1 << 9,
 	ATTR_WDUMMY     = 1 << 10,
 	ATTR_WPAD       = 1 << 11, /* unused final cell before a wrapped wide glyph */
+	ATTR_UNDERLINE  = 1 << 12, /* SGR 4 style: 0..5 in bits 12..14 */
+	ATTR_ULMASK     = 7 * ATTR_UNDERLINE,
 	ATTR_BOLD_FAINT = ATTR_BOLD | ATTR_FAINT,
 };
 
@@ -66,6 +67,7 @@ typedef struct {
 	ushort mode;      /* attribute flags */
 	uint32_t fg;      /* foreground  */
 	uint32_t bg;      /* background  */
+	uint32_t ul;      /* underline color + 1; zero follows the foreground */
 } Glyph;
 
 typedef Glyph *Line;
@@ -79,6 +81,7 @@ typedef union {
 } Arg;
 
 void die(const char *, ...);
+void treporttheme(int);
 void redraw(void);
 void draw(void);
 

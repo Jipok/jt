@@ -44,6 +44,9 @@ def test(args,scene,rep):
         if scene=='keyboard-apps':
             from keyboard_apps_st import measure
             return dict(type='trial',scene=scene,rep=rep,**measure(args,lib,cred,env))
+        if scene=='theme':
+            from theme_st import load
+            load('st.color1: #ff0000\nst.background: #101010\nst.borderpx: 7\n')
         if args.trace_flush:
             trace=tempfile.TemporaryFile()
             env['ST_BENCH_FLUSH_FD']=str(trace.fileno())
@@ -72,6 +75,19 @@ def test(args,scene,rep):
             if lib.marker_pixel()==0x11cb75:raise RuntimeError('stale bulk end marker')
             extra['pss_before_kib']=pss_kib(p.pid)
         a=cp();g=gpu(xs);start=time.monotonic();conn.send(b'go')
+        if scene=='theme':
+            from theme_st import check, nvim_theme
+            check(lib,conn)
+            nvim=os.getenv('BENCH_NVIM')
+            if nvim:nvim_theme(args.binary,nvim,env,cred)
+            conn.send(b'exit')
+            if p.wait(4)!=0:raise RuntimeError('theme workload exited unsuccessfully')
+            return dict(type='trial',scene=scene,rep=rep,theme_verified=True,nvim_verified=bool(nvim))
+        if scene=='underline-ink':
+            from sync_st import underline_ink
+            result=underline_ink(lib,conn,cw,ch);conn.send(b'exit')
+            if p.wait(4)!=0:raise RuntimeError('underline workload exited unsuccessfully')
+            return dict(type='trial',scene=scene,rep=rep,**result)
         if scene=='sync':
             from sync_st import check
             check(lib,conn,cw,ch);conn.send(b'exit')
@@ -162,11 +178,12 @@ def test(args,scene,rep):
         server.close()
         if p and p.poll() is None:p.kill();p.wait()
         if trace:trace.close()
+        if scene=='theme':load('')
         lib.finish()
 
 def main():
     clean=os.getenv('BENCH_CLEAN_LATENCY')=='1'
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--binary',type=Path,required=True);ap.add_argument('--scenes',nargs='+',choices=SCENES+('file-drop','cyrillic-digit','shade-grid','round-frames','double-grid','frame-grid','braille-wave','cava-60','cava-120','keyboard','keyboard-apps','sync','bulk-log','bulk-input','history-input','history-subcell','history-drag','history-anchor'),default=['input','input-stream'] if clean else list(SCENES))
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--binary',type=Path,required=True);ap.add_argument('--scenes',nargs='+',choices=SCENES+('theme','underline-ink','underline-rows','file-drop','cyrillic-digit','shade-grid','round-frames','double-grid','frame-grid','braille-wave','cava-60','cava-120','keyboard','keyboard-apps','sync','bulk-log','bulk-input','history-input','history-subcell','history-drag','history-anchor'),default=['input','input-stream'] if clean else list(SCENES))
     for k,v in [('width',2560),('height',1440),('hz',60),('repeat',3),('keys',50),('seed',42)]:ap.add_argument('--'+k,type=int,default=v)
     ap.add_argument('--frame-hz',type=int,default=120,help='terminal cap (ST_FRAME_HZ); 0 tests RandR auto, independent of producer Hz')
     ap.add_argument('--startup-style',choices=('regular','bold','italic','bolditalic'),default='regular',help='font used in the first visible shell prompt')
