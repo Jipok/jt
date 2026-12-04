@@ -5,7 +5,8 @@ st is a simple terminal emulator for X which sucks less.
 
 Requirements
 ------------
-In order to build st you need the Xlib header files.
+Building st requires the Xlib, Xft, Xrandr, Fontconfig, FreeType and
+libxkbcommon development files.
 
 
 Installation

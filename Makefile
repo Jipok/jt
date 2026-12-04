@@ -4,7 +4,7 @@
 
 include config.mk
 
-SRC = st.c x.c
+SRC = st.c x.c monitor.c reflow.c keyboard.c
 OBJ = $(SRC:.c=.o)
 
 all: st
@@ -15,10 +15,34 @@ config.h:
 .c.o:
 	$(CC) $(STCFLAGS) -c $<
 
-st.o: config.h st.h win.h
-x.o: arg.h config.h st.h win.h
+st.o: config.h st.h win.h reflow.h
+reflow.o: st.h reflow.h
+x.o: arg.h config.h st.h win.h monitor.h keyboard.h
+keyboard.o: st.h keyboard.h
+monitor.o: monitor.h
 
 $(OBJ): config.h config.mk
+
+# Headless VT tests use the actual parser, selection and screen. The X11 entry
+# point is renamed *only* in this test object; no display or PTY is needed.
+bench/build/vt-x.o: x.c arg.h config.h st.h win.h monitor.h keyboard.h config.mk
+	mkdir -p bench/build
+	$(CC) $(STCFLAGS) -Dmain=vt_unused_xmain -c x.c -o $@
+
+bench/build/vt-screen: bench/st/vt_screen.c st.c st.h win.h reflow.h bench/build/vt-x.o monitor.o reflow.o keyboard.o
+	$(CC) $(STCFLAGS) -o $@ bench/st/vt_screen.c bench/build/vt-x.o monitor.o reflow.o keyboard.o $(STLDFLAGS)
+
+check-vt: bench/build/vt-screen
+	bench/build/vt-screen
+
+check-reflow: bench/build/vt-screen
+	bench/build/vt-screen --reflow-only
+
+# Bench-only link; production st does not contain the measurement hooks.
+bench/build/st-flush-trace: $(OBJ) bench/st/flush_trace.c
+	mkdir -p bench/build
+	$(CC) $(STCFLAGS) -o $@ $(OBJ) bench/st/flush_trace.c \
+		-Wl,--wrap=read,--wrap=XFlush $(STLDFLAGS)
 
 st: $(OBJ)
 	$(CC) -o $@ $(OBJ) $(STLDFLAGS)
@@ -29,7 +53,7 @@ clean:
 dist: clean
 	mkdir -p st-$(VERSION)
 	cp -R FAQ LEGACY TODO LICENSE Makefile README config.mk\
-		config.def.h st.info st.1 arg.h st.h win.h $(SRC)\
+		config.def.h st.info st.1 arg.h st.h win.h monitor.h reflow.h keyboard.h $(SRC)\
 		st-$(VERSION)
 	tar -cf - st-$(VERSION) | gzip > st-$(VERSION).tar.gz
 	rm -rf st-$(VERSION)

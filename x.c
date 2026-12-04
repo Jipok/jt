@@ -3,6 +3,7 @@
 #include <math.h>
 #include <limits.h>
 #include <locale.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/select.h>
 #include <time.h>
@@ -19,6 +20,13 @@ char *argv0;
 #include "arg.h"
 #include "st.h"
 #include "win.h"
+#include "monitor.h"
+#include "keyboard.h"
+
+typedef struct {
+	const char *name;
+	double pixels;
+} OutputFont;
 
 /* types used in config.h */
 typedef struct {
@@ -81,6 +89,7 @@ typedef XftGlyphFontSpec GlyphFontSpec;
 typedef struct {
 	int tw, th; /* tty width and height */
 	int w, h; /* window width and height */
+	int bufw, bufh; /* backing size through the last pixel of this grid */
 	int ch; /* char height */
 	int cw; /* char width  */
 	int mode; /* window state/mode flags */
@@ -137,6 +146,7 @@ typedef struct {
 	Color *col;
 	size_t collen;
 	Font font, bfont, ifont, ibfont;
+	FcPattern *basepattern; /* unmodified request for on-demand variants */
 	GC gc;
 } DC;
 
@@ -150,7 +160,7 @@ static int ximopen(Display *);
 static void ximinstantiate(Display *, XPointer, XPointer);
 static void ximdestroy(XIM, XPointer, XPointer);
 static int xicdestroy(XIC, XPointer, XPointer);
-static void xinit(int, int);
+static int xinit(int, int);
 static void cresize(int, int);
 static void xresize(int, int);
 static void xhints(void);
@@ -167,7 +177,6 @@ static int evrow(XEvent *);
 static void expose(XEvent *);
 static void visibility(XEvent *);
 static void unmap(XEvent *);
-static void kpress(XEvent *);
 static void cmessage(XEvent *);
 static void resize(XEvent *);
 static void focus(XEvent *);
@@ -186,11 +195,12 @@ static void mousereport(XEvent *);
 static char *kmap(KeySym, uint);
 static int match(uint, uint);
 
-static void run(void);
+static void run(int);
+static void mappingnotify(XEvent *);
 static void usage(void);
 
 static void (*handler[LASTEvent])(XEvent *) = {
-	[KeyPress] = kpress,
+	[MappingNotify] = mappingnotify,
 	[ClientMessage] = cmessage,
 	[ConfigureNotify] = resize,
 	[VisibilityNotify] = visibility,
@@ -217,6 +227,24 @@ static void (*handler[LASTEvent])(XEvent *) = {
 
 /* Globals */
 static DC dc;
+/* Text layer of the backing pixmap, in visible (not history) coordinates. */
+static struct {
+	Line cells;
+	unsigned char *safe, *changed;
+	int cols, rows, bulk;
+	unsigned char ink[128]; /* measured reach + 1; 0 means unknown */
+} paint;
+
+static void
+paintreset(int cols, int rows)
+{
+	paint.cols = cols;
+	paint.rows = rows;
+	paint.cells = xrealloc(paint.cells, (size_t)cols * rows * sizeof(Glyph));
+	paint.changed = xrealloc(paint.changed, cols);
+	paint.safe = xrealloc(paint.safe, rows);
+	memset(paint.safe, 0, rows);
+}
 static XWindow xw;
 static XSelection xsel;
 static TermWindow win;
@@ -739,9 +767,15 @@ cresize(int width, int height)
 	col = MAX(1, col);
 	row = MAX(1, row);
 
+	/* ConfigureNotify can change only the padding. NorthWestGravity keeps
+	 * the old pixels; Expose supplies new strips from the same pixmap.
+	 * Font changes use cresize(0, 0) and must still rebuild the surface. */
+	if (width && height && win.tw == col * win.cw && win.th == row * win.ch)
+		return;
 	tresize(col, row);
 	xresize(col, row);
 	ttyresize(win.tw, win.th);
+	xrequestframe();
 }
 
 void
@@ -750,14 +784,17 @@ xresize(int col, int row)
 	win.tw = col * win.cw;
 	win.th = row * win.ch;
 
+	win.bufw = 2 * borderpx + win.tw + win.cw - 1;
+	win.bufh = 2 * borderpx + win.th + win.ch - 1;
 	XFreePixmap(xw.dpy, xw.buf);
-	xw.buf = XCreatePixmap(xw.dpy, xw.win, win.w, win.h,
+	xw.buf = XCreatePixmap(xw.dpy, xw.win, win.bufw, win.bufh,
 			DefaultDepth(xw.dpy, xw.scr));
 	XftDrawChange(xw.draw, xw.buf);
-	xclear(0, 0, win.w, win.h);
+	xclear(0, 0, win.bufw, win.bufh);
 
 	/* resize to new width */
 	xw.specbuf = xrealloc(xw.specbuf, col * sizeof(GlyphFontSpec));
+	paintreset(col, row);
 }
 
 ushort
@@ -798,6 +835,7 @@ xloadcols(void)
 	Color *cp;
 
 	if (loaded) {
+		memset(paint.safe, 0, paint.rows);
 		for (cp = dc.col; cp < &dc.col[dc.collen]; ++cp)
 			XftColorFree(xw.dpy, xw.vis, xw.cmap, cp);
 	} else {
@@ -841,6 +879,7 @@ xsetcolorname(int x, const char *name)
 
 	XftColorFree(xw.dpy, xw.vis, xw.cmap, &dc.col[x]);
 	dc.col[x] = ncolor;
+	memset(paint.safe, 0, paint.rows);
 
 	return 0;
 }
@@ -1032,40 +1071,44 @@ xloadfonts(const char *fontstr, double fontsize)
 	win.cw = ceilf(dc.font.width * cwscale);
 	win.ch = ceilf(dc.font.height * chscale);
 
+	dc.basepattern = pattern;
+}
+
+static void
+xloadvariant(Font *f, int mode)
+{
+	FcPattern *pattern = FcPatternDuplicate(dc.basepattern);
+	if (!pattern) die("cannot duplicate font pattern\n");
 	FcPatternDel(pattern, FC_SLANT);
-	FcPatternAddInteger(pattern, FC_SLANT, FC_SLANT_ITALIC);
-	if (xloadfont(&dc.ifont, pattern))
-		die("can't open font %s\n", fontstr);
-
-	FcPatternDel(pattern, FC_WEIGHT);
-	FcPatternAddInteger(pattern, FC_WEIGHT, FC_WEIGHT_BOLD);
-	if (xloadfont(&dc.ibfont, pattern))
-		die("can't open font %s\n", fontstr);
-
-	FcPatternDel(pattern, FC_SLANT);
-	FcPatternAddInteger(pattern, FC_SLANT, FC_SLANT_ROMAN);
-	if (xloadfont(&dc.bfont, pattern))
-		die("can't open font %s\n", fontstr);
-
+	FcPatternAddInteger(pattern, FC_SLANT, mode & ATTR_ITALIC ? FC_SLANT_ITALIC : FC_SLANT_ROMAN);
+	if (mode & ATTR_BOLD) {
+		FcPatternDel(pattern, FC_WEIGHT);
+		FcPatternAddInteger(pattern, FC_WEIGHT, FC_WEIGHT_BOLD);
+	}
+	if (xloadfont(f, pattern)) die("can't open variant of %s\n", usedfont);
 	FcPatternDestroy(pattern);
 }
 
 void
 xunloadfont(Font *f)
 {
+	if (!f->match) return;
 	XftFontClose(xw.dpy, f->match);
 	FcPatternDestroy(f->pattern);
 	if (f->set)
 		FcFontSetDestroy(f->set);
+	*f = (Font){0};
 }
 
 void
 xunloadfonts(void)
 {
+	memset(paint.ink, 0, sizeof(paint.ink));
 	/* Free the loaded fonts in the font cache.  */
 	while (frclen > 0)
 		XftFontClose(xw.dpy, frc[--frclen].font);
 
+	FcPatternDestroy(dc.basepattern);
 	xunloadfont(&dc.font);
 	xunloadfont(&dc.bfont);
 	xunloadfont(&dc.ifont);
@@ -1098,6 +1141,8 @@ ximopen(Display *dpy)
 	}
 	if (xw.ime.xic == NULL)
 		fprintf(stderr, "XCreateIC: Could not create input context.\n");
+	else if (IS_SET(MODE_FOCUSED))
+		XSetICFocus(xw.ime.xic);
 
 	return 1;
 }
@@ -1126,9 +1171,10 @@ xicdestroy(XIC xim, XPointer client, XPointer call)
 	return 1;
 }
 
-void
+int
 xinit(int cols, int rows)
 {
+	int ptyfd = -1;
 	XGCValues gcvalues;
 	Cursor cursor;
 	Window parent, root;
@@ -1139,6 +1185,18 @@ xinit(int cols, int rows)
 		die("can't open display\n");
 	xw.scr = XDefaultScreen(xw.dpy);
 	xw.vis = XDefaultVisual(xw.dpy, xw.scr);
+
+	root = XRootWindow(xw.dpy, xw.scr);
+	XSetWindowAttributes hidden = {.override_redirect = True};
+	xw.win = XCreateWindow(xw.dpy, root, 0, 0, 1, 1, 0,
+			DefaultDepth(xw.dpy, xw.scr), InputOutput, xw.vis,
+			CWOverrideRedirect, &hidden);
+	/* Give the child a usable WINDOWID before loading fonts. */
+	xsetenv();
+	if (!opt_line) {
+		XSync(xw.dpy, False);
+		ptyfd = ttynew(opt_line, shell, opt_io, opt_cmd);
+	}
 
 	/* font */
 	if (!FcInit())
@@ -1163,18 +1221,18 @@ xinit(int cols, int rows)
 	xw.attrs.background_pixel = dc.col[defaultbg].pixel;
 	xw.attrs.border_pixel = dc.col[defaultbg].pixel;
 	xw.attrs.bit_gravity = NorthWestGravity;
-	xw.attrs.event_mask = FocusChangeMask | KeyPressMask | KeyReleaseMask
+	kittyinit(xw.dpy);
+	xw.attrs.event_mask = FocusChangeMask | KeymapStateMask | KeyPressMask | KeyReleaseMask
 		| ExposureMask | VisibilityChangeMask | StructureNotifyMask
 		| ButtonMotionMask | ButtonPressMask | ButtonReleaseMask;
 	xw.attrs.colormap = xw.cmap;
 
-	root = XRootWindow(xw.dpy, xw.scr);
 	if (!(opt_embed && (parent = strtol(opt_embed, NULL, 0))))
 		parent = root;
-	xw.win = XCreateWindow(xw.dpy, root, xw.l, xw.t,
-			win.w, win.h, 0, XDefaultDepth(xw.dpy, xw.scr), InputOutput,
-			xw.vis, CWBackPixel | CWBorderPixel | CWBitGravity
-			| CWEventMask | CWColormap, &xw.attrs);
+	XMoveResizeWindow(xw.dpy, xw.win, xw.l, xw.t, win.w, win.h);
+	XChangeWindowAttributes(xw.dpy, xw.win,
+			CWBackPixel | CWBorderPixel | CWBitGravity | CWEventMask | CWColormap,
+			&xw.attrs);
 	if (parent != root)
 		XReparentWindow(xw.dpy, xw.win, parent, xw.l, xw.t);
 
@@ -1189,15 +1247,10 @@ xinit(int cols, int rows)
 
 	/* font spec buffer */
 	xw.specbuf = xmalloc(cols * sizeof(GlyphFontSpec));
+	paintreset(cols, rows);
 
 	/* Xft rendering context */
 	xw.draw = XftDrawCreate(xw.dpy, xw.buf, xw.vis, xw.cmap);
-
-	/* input methods */
-	if (!ximopen(xw.dpy)) {
-		XRegisterIMInstantiateCallback(xw.dpy, NULL, NULL, NULL,
-	                                       ximinstantiate, NULL);
-	}
 
 	/* white cursor, black outline */
 	cursor = XCreateFontCursor(xw.dpy, mouseshape);
@@ -1230,6 +1283,9 @@ xinit(int cols, int rows)
 	win.mode = MODE_NUMLOCK;
 	resettitle();
 	xhints();
+	/* Only the hidden sizing bypasses the window manager. */
+	hidden.override_redirect = False;
+	XChangeWindowAttributes(xw.dpy, xw.win, CWOverrideRedirect, &hidden);
 	XMapWindow(xw.dpy, xw.win);
 	XSync(xw.dpy, False);
 
@@ -1240,6 +1296,7 @@ xinit(int cols, int rows)
 	xsel.xtarget = XInternAtom(xw.dpy, "UTF8_STRING", 0);
 	if (xsel.xtarget == None)
 		xsel.xtarget = XA_STRING;
+	return ptyfd;
 }
 
 int
@@ -1264,7 +1321,7 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 		mode = glyphs[i].mode;
 
 		/* Skip dummy wide-character spacing. */
-		if (mode == ATTR_WDUMMY)
+		if (mode & ATTR_WDUMMY)
 			continue;
 
 		/* Determine font for glyph if different from previous glyph. */
@@ -1283,6 +1340,7 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 				font = &dc.bfont;
 				frcflags = FRC_BOLD;
 			}
+			if (!font->match) xloadvariant(font, mode);
 			yp = winy + font->ascent;
 		}
 
@@ -1469,17 +1527,16 @@ xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, i
 	/* Intelligent cleaning up of the borders. */
 	if (x == 0) {
 		xclear(0, (y == 0)? 0 : winy, borderpx,
-			winy + win.ch +
-			((winy + win.ch >= borderpx + win.th)? win.h : 0));
+			(winy + win.ch >= borderpx + win.th)? win.bufh : winy + win.ch);
 	}
 	if (winx + width >= borderpx + win.tw) {
-		xclear(winx + width, (y == 0)? 0 : winy, win.w,
-			((winy + win.ch >= borderpx + win.th)? win.h : (winy + win.ch)));
+		xclear(winx + width, (y == 0)? 0 : winy, win.bufw,
+			((winy + win.ch >= borderpx + win.th)? win.bufh : (winy + win.ch)));
 	}
 	if (y == 0)
 		xclear(winx, 0, winx + width, borderpx);
 	if (winy + win.ch >= borderpx + win.th)
-		xclear(winx, winy + win.ch, winx + width, win.h);
+		xclear(winx, winy + win.ch, winx + width, win.bufh);
 
 	/* Clean up the region we want to draw to. */
 	XftDrawRect(xw.draw, bg, winx, winy, width, win.ch);
@@ -1558,6 +1615,9 @@ xdrawcursor(int cx, int cy, Glyph g, int ox, int oy, Glyph og)
 		drawcol = dc.col[g.bg];
 	}
 
+	/* The cursor is an overlay, not part of the cached text. A viewport
+	 * change may reveal an identical cell without another cursor draw. */
+	paint.cells[(size_t)cy * paint.cols + cx].u = UINT32_MAX;
 	/* draw the new one */
 	if (IS_SET(MODE_FOCUSED)) {
 		switch (win.cursor) {
@@ -1648,14 +1708,47 @@ xsettitle(char *p)
 	XFree(prop.value);
 }
 
-int
-xstartdraw(void)
+/* Scrolls preserve the relative order of surviving rows. Copy upward
+ * runs top to bottom and downward runs bottom to top so every source
+ * still contains the last frame, including for overlapping VT regions. */
+static void
+copyrows(const int *dirty, int rows, int step)
 {
-	return IS_SET(MODE_VISIBLE);
+	for (int y = step > 0 ? 0 : rows-1; BETWEEN(y, 0, rows-1);) {
+		int first = y, src = dirty[y]-2;
+		y += step;
+		if (src < 0 || (src-first)*step <= 0) continue;
+		while (BETWEEN(y, 0, rows-1) && dirty[y] >= 2 && dirty[y]-2-y == src-first)
+			y += step;
+		int top = MIN(first,y-step), n = (y-first)*step;
+		XCopyArea(xw.dpy, xw.buf, xw.buf, dc.gc, borderpx,
+		          borderpx + (top+src-first)*win.ch, win.tw, n*win.ch,
+		          borderpx, borderpx + top*win.ch);
+		memset(paint.safe+top, 0, n);
+	}
 }
 
-void
-xdrawline(Line line, int x1, int y1, int x2)
+int
+xstartdraw(const int *dirty, int rows)
+{
+	if (!IS_SET(MODE_VISIBLE)) return 0;
+	int n = 0, moved = 0;
+	for (int y = 0; y < rows; ++y) {
+		n += dirty[y] == 1;
+		moved |= dirty[y] >= 2;
+	}
+	if (moved) {
+		copyrows(dirty, rows, 1);
+		copyrows(dirty, rows, -1);
+	}
+	/* During a resize or full-screen repaint, populating and comparing
+	 * a snapshot costs more than the local edits it might eliminate. */
+	paint.bulk = n > rows/2;
+	return 1;
+}
+
+static void
+xdrawspan(Line line, int x1, int y1, int x2, int raw)
 {
 	int i, x, ox, numspecs;
 	Glyph base, new;
@@ -1665,10 +1758,9 @@ xdrawline(Line line, int x1, int y1, int x2)
 	i = ox = 0;
 	for (x = x1; x < x2 && i < numspecs; x++) {
 		new = line[x];
-		if (new.mode == ATTR_WDUMMY)
+		if (new.mode & ATTR_WDUMMY)
 			continue;
-		if (selected(x, y1))
-			new.mode ^= ATTR_REVERSE;
+		if (raw && selected(x,y1)) new.mode ^= ATTR_REVERSE;
 		if (i > 0 && ATTRCMP(base, new)) {
 			xdrawglyphfontspecs(specs, base, i, ox, y1);
 			specs += i;
@@ -1685,11 +1777,96 @@ xdrawline(Line line, int x1, int y1, int x2)
 		xdrawglyphfontspecs(specs, base, i, ox, y1);
 }
 
-void
-xfinishdraw(void)
+/* Xft clips to attribute runs, not cells. Never split where old or new
+ * ink may cross the cut. Common monospace glyphs reach at most one cell
+ * beyond their origin; keep the original whole-row renderer for others. */
+enum { LEFT_INK = 1, RIGHT_INK = 2, FULL_ROW = 4, CHANGED = 8 };
+
+static int
+cellink(Glyph g)
 {
-	XCopyArea(xw.dpy, xw.buf, xw.win, dc.gc, 0, 0, win.w,
-			win.h, 0, 0);
+	if (g.mode & (ATTR_BOLD|ATTR_ITALIC|ATTR_WIDE|ATTR_WDUMMY|ATTR_BLINK)) return FULL_ROW;
+	int i;
+	if (BETWEEN(g.u, 32, 126)) i = g.u - 32;
+	else if (BETWEEN(g.u, 0x2580, 0x259f)) i = 96 + g.u - 0x2580;
+	else return FULL_ROW;
+	if (!paint.ink[i]) {
+		FT_UInt idx = XftCharIndex(xw.dpy, dc.font.match, g.u);
+		int reach = FULL_ROW;
+		if (idx) {
+			XGlyphInfo ext;
+			XftGlyphExtents(xw.dpy, dc.font.match, &idx, 1, &ext);
+			int l = -ext.x, r = l + ext.width;
+			if (l >= -win.cw && r <= 2*win.cw)
+				reach = (l < 0 ? LEFT_INK : 0) | (r > win.cw ? RIGHT_INK : 0);
+		}
+		paint.ink[i] = reach+1;
+	}
+	return paint.ink[i]-1;
+}
+
+void
+xdrawline(Line line, int y)
+{
+	Line old = paint.cells + (size_t)y * paint.cols;
+	int valid = paint.safe[y], first = paint.cols, last = -1;
+	if (paint.bulk) goto whole;
+	for (int x = 0; x < paint.cols; ++x) {
+		Glyph g = line[x];
+		if (selected(x,y)) g.mode ^= ATTR_REVERSE;
+		int dirty = !valid || old[x].u != g.u || ATTRCMP(old[x], g);
+		int ink = cellink(g);
+		if (ink == FULL_ROW) goto whole;
+		/* UINT32_MAX marks cursor damage, not a glyph. Its overlay is
+		 * clipped to the cursor cell; the old text may still overhang. */
+		if (dirty && valid) ink |= old[x].u == UINT32_MAX ? LEFT_INK|RIGHT_INK : cellink(old[x]);
+		paint.changed[x] = ink | (dirty ? CHANGED : 0);
+		if (!dirty) continue;
+		first = MIN(first,x);
+		last = x;
+		old[x] = g;
+	}
+	paint.safe[y] = 1;
+	if (!valid) {
+		xdrawspan(old, 0, y, paint.cols, 0);
+		return;
+	}
+	/* Bridge short clean gaps: another Xft clip/background/glyph request
+	 * costs more than a handful of adjacent specs. */
+	for (int start = first; start <= last;) {
+		while (start > 0 && ((paint.changed[start] & LEFT_INK) ||
+		       (paint.changed[start-1] & RIGHT_INK))) --start;
+		int end = start+1, x = end;
+		while (x < paint.cols && x-end < 8) {
+			if ((paint.changed[x] & CHANGED) || (x == end &&
+			    ((paint.changed[x-1] & RIGHT_INK) || (paint.changed[x] & LEFT_INK)))) end = x+1;
+			++x;
+		}
+		xdrawspan(old, start, y, end, 0);
+		while (x <= last && !(paint.changed[x] & CHANGED)) ++x;
+		start = x;
+	}
+	return;
+whole:
+	paint.safe[y] = 0;
+	xdrawspan(line, 0, y, paint.cols, 1);
+}
+
+void
+xfinishdraw(const int *dirty, int rows)
+{
+	/* Include padding along the outer edges: glyph drawing clears it too. */
+	for (int y = 0; y < rows;) {
+		if (!dirty[y]) {
+			++y;
+			continue;
+		}
+		int top = y ? borderpx + y * win.ch : 0;
+		do ++y; while (y < rows && dirty[y]);
+		int bottom = y == rows ? win.h : borderpx + y * win.ch;
+		XCopyArea(xw.dpy, xw.buf, xw.win, dc.gc, 0, top,
+		          win.w, bottom - top, 0, top);
+	}
 	XSetForeground(xw.dpy, dc.gc,
 			dc.col[IS_SET(MODE_REVERSE)?
 				defaultfg : defaultbg].pixel);
@@ -1710,7 +1887,9 @@ xximspot(int x, int y)
 void
 expose(XEvent *ev)
 {
-	redraw();
+	XExposeEvent *e = &ev->xexpose;
+	XCopyArea(xw.dpy, xw.buf, xw.win, dc.gc, e->x, e->y,
+	          e->width, e->height, e->x, e->y);
 }
 
 void
@@ -1739,8 +1918,10 @@ xsetmode(int set, unsigned int flags)
 {
 	int mode = win.mode;
 	MODBIT(win.mode, set, flags);
-	if ((win.mode & MODE_REVERSE) != (mode & MODE_REVERSE))
+	if ((win.mode & MODE_REVERSE) != (mode & MODE_REVERSE)) {
+		memset(paint.safe, 0, paint.rows);
 		redraw();
+	}
 }
 
 int
@@ -1841,44 +2022,87 @@ kmap(KeySym k, uint state)
 	return NULL;
 }
 
-void
-kpress(XEvent *ev)
+static void
+mappingnotify(XEvent *ev)
 {
-	XKeyEvent *e = &ev->xkey;
+	XRefreshKeyboardMapping(&ev->xmapping);
+	kittyinvalidate();
+}
+
+static int
+kittysend(XKeyEvent *e, int action, KeySym sym, const char *text, int len, int flags)
+{
+	char buf[64 + 8 * 64];
+	size_t size = 64 + 8 * (size_t)len;
+	char *seq = size <= sizeof buf ? buf : xmalloc(size);
+	int n = kittykey(e, action, sym, text, len, flags, seq, size);
+	if (n > 0) {
+		if (action != KEY_RELEASE)
+			thistorybottom();
+		ttywrite(seq, n, 1);
+	}
+	if (seq != buf)
+		free(seq);
+	return n > 0;
+}
+
+static void
+kpress(XKeyEvent *e, int action)
+{
 	KeySym ksym = NoSymbol;
-	char buf[64], *customkey;
-	int len;
+	char small[64], *buf = small, *customkey;
+	int len, flags = tkeyflags();
 	Rune c;
 	Status status;
 	Shortcut *bp;
 
 	if (IS_SET(MODE_KBDLOCK))
 		return;
+	if (action == KEY_RELEASE) {
+		if (flags & KEY_EVENTS)
+			kittysend(e, action, NoSymbol, NULL, 0, flags);
+		return;
+	}
 
 	if (xw.ime.xic) {
-		len = XmbLookupString(xw.ime.xic, e, buf, sizeof buf, &ksym, &status);
-		if (status == XBufferOverflow)
-			return;
+		int (*lookup)(XIC, XKeyPressedEvent *, char *, int, KeySym *, Status *) =
+			(flags & (KEY_ALL|KEY_TEXT)) == (KEY_ALL|KEY_TEXT) ? Xutf8LookupString : XmbLookupString;
+		len = lookup(xw.ime.xic, e, small, sizeof small, &ksym, &status);
+		if (status == XBufferOverflow) {
+			buf = xmalloc(len);
+			len = lookup(xw.ime.xic, e, buf, len, &ksym, &status);
+			if (status == XBufferOverflow)
+				goto done;
+		}
+		if (status == XLookupChars)
+			ksym = NoSymbol;
 	} else {
-		len = XLookupString(e, buf, sizeof buf, &ksym, NULL);
+		len = XLookupString(e, small, sizeof small, &ksym, NULL);
 	}
 	/* 1. shortcuts */
 	for (bp = shortcuts; bp < shortcuts + LEN(shortcuts); bp++) {
 		if (ksym == bp->keysym && match(bp->mod, e->state)) {
 			bp->func(&(bp->arg));
-			return;
+			goto done;
 		}
 	}
 
+	/* Local history navigation only on the main screen. */
+	if (match(ShiftMask, e->state) && (ksym == XK_Prior || ksym == XK_Next) &&
+	    thistorypage(ksym == XK_Prior ? 1 : -1))
+		goto done;
+	if (flags && kittysend(e, action, ksym, buf, len, flags))
+		goto done;
 	/* 2. custom keys from config.h */
 	if ((customkey = kmap(ksym, e->state))) {
+		thistorybottom();
 		ttywrite(customkey, strlen(customkey), 1);
-		return;
+		goto done;
 	}
 
 	/* 3. composed string from input method */
 	if (len == 0)
-		return;
+		goto done;
 	if (len == 1 && e->state & Mod1Mask) {
 		if (IS_SET(MODE_8BIT)) {
 			if (*buf < 0177) {
@@ -1891,7 +2115,11 @@ kpress(XEvent *ev)
 			len = 2;
 		}
 	}
+	thistorybottom();
 	ttywrite(buf, len, 1);
+done:
+	if (buf != small)
+		free(buf);
 }
 
 void
@@ -1906,6 +2134,7 @@ cmessage(XEvent *e)
 			win.mode |= MODE_FOCUSED;
 			xseturgency(0);
 		} else if (e->xclient.data.l[1] == XEMBED_FOCUS_OUT) {
+			kittyfocus(NULL);
 			win.mode &= ~MODE_FOCUSED;
 		}
 	} else if (e->xclient.data.l[0] == xw.wmdeletewin) {
@@ -1923,15 +2152,109 @@ resize(XEvent *e)
 	cresize(e->xconfigure.width, e->xconfigure.height);
 }
 
+/* Absolute CLOCK_MONOTONIC deadlines in milliseconds. No frame timer in idle. */
+static double nextframe, syncend, nextblink;
+static double interval;
+static int pending;
+
+static void
+selectoutput(void)
+{
+	/* The trailing unnamed profile is the original -f/config.h font. */
+	static size_t profile = LEN(outputfonts)-1;
+	static double saved[LEN(outputfonts)], normal;
+	const Output *o = monitorat(xw.win, win.w, win.h, outputfonts[0].name != NULL);
+	double hz = framehz ? framehz : o && o->hz > 0 ? o->hz : 60;
+	double step = 1000.0 / hz;
+	size_t i;
+
+	if (nextframe)
+		nextframe += step - interval; /* keep deadline relative to last draw */
+	interval = step;
+	for (i = 0; outputfonts[i].name; ++i)
+		if (o && o->name && !strcmp(outputfonts[i].name, o->name))
+			break;
+	if (profile == i)
+		return;
+	if (!normal)
+		normal = defaultfontsize;
+	saved[profile] = usedfontsize;
+	profile = i;
+	defaultfontsize = outputfonts[i].name ? outputfonts[i].pixels : normal;
+	double size = saved[i] ? saved[i] : defaultfontsize;
+	if (fabs(size - usedfontsize) > 0.01)
+		zoomabs(&(Arg){ .f = size });
+}
+
+static double
+nowms(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
+}
+
 void
-run(void)
+xrequestframe(void)
+{
+	pending = 1;
+}
+
+static void
+present(double now)
+{
+	if (!pending || syncend || now < nextframe)
+		return;
+	pending = 0;
+	draw();
+	XFlush(xw.dpy);
+	nextframe = now + interval;
+	if (!blinktimeout || !tattrset(ATTR_BLINK))
+		nextblink = 0;
+	else if (!nextblink)
+		nextblink = now + blinktimeout;
+}
+
+int
+xsyncactive(void)
+{
+	return syncend != 0;
+}
+
+void
+xsyncupdate(int set)
+{
+	double now = nowms();
+	if (set && !syncend) {
+		/* A preceding block may have ended in this very PTY read. */
+		present(now);
+		syncend = now + synctimeout;
+	} else if (!set) {
+		syncend = 0;
+		xrequestframe();
+	}
+}
+
+static void
+ximinit(void)
+{
+	if (!ximopen(xw.dpy))
+		XRegisterIMInstantiateCallback(xw.dpy, NULL, NULL, NULL, ximinstantiate, NULL);
+}
+
+void
+run(int ptyfd)
 {
 	XEvent ev;
 	int w = win.w, h = win.h;
-	fd_set rfd;
-	int xfd = XConnectionNumber(xw.dpy), ttyfd, xev, drawing;
-	struct timespec seltv, *tv, now, lastblink, trigger;
-	double timeout;
+	struct pollfd pty = {ptyfd, POLLIN};
+	int xfd = XConnectionNumber(xw.dpy), bytes;
+	fd_set readfds;
+	struct timespec wait, *timeout;
+	double now, deadline, remaining;
+	int firstoutput = 1, needim = 1, watch = 0, moved = 0;
+	int probe = !framehz || outputfonts[0].name;
+	interval = 1000.0 / (framehz ? framehz : 60);
 
 	/* Waiting for window mapping */
 	do {
@@ -1949,80 +2272,97 @@ run(void)
 		}
 	} while (ev.type != MapNotify);
 
-	ttyfd = ttynew(opt_line, shell, opt_io, opt_cmd);
+	if (pty.fd < 0)
+		pty.fd = ttynew(opt_line, shell, opt_io, opt_cmd);
+#ifdef __OpenBSD__
+	if (ptyfd >= 0 && pledge("stdio rpath tty proc", NULL) == -1)
+		die("pledge\n");
+#endif
 	cresize(w, h);
 
-	for (timeout = -1, drawing = 0, lastblink = (struct timespec){0};;) {
-		FD_ZERO(&rfd);
-		FD_SET(ttyfd, &rfd);
-		FD_SET(xfd, &rfd);
-
+	for (;;) {
+		now = nowms();
+		deadline = syncend ? syncend : pending ? nextframe : -1;
+		if (nextblink && (deadline < 0 || nextblink < deadline))
+			deadline = nextblink;
 		if (XPending(xw.dpy))
-			timeout = 0;  /* existing events might not set xfd */
-
-		seltv.tv_sec = timeout / 1E3;
-		seltv.tv_nsec = 1E6 * (timeout - 1E3 * seltv.tv_sec);
-		tv = timeout >= 0 ? &seltv : NULL;
-
-		if (pselect(MAX(xfd, ttyfd)+1, &rfd, NULL, NULL, tv, NULL) < 0) {
+			deadline = now;
+		timeout = NULL;
+		if (deadline >= 0) {
+			remaining = MAX(0, deadline - now);
+			wait.tv_sec = remaining / 1000;
+			wait.tv_nsec = (remaining - wait.tv_sec * 1000) * 1e6;
+			timeout = &wait;
+		}
+		FD_ZERO(&readfds);
+		FD_SET(xfd, &readfds);
+		FD_SET(pty.fd, &readfds);
+		if (pselect(MAX(xfd, pty.fd)+1, &readfds, NULL, NULL, timeout, NULL) < 0) {
 			if (errno == EINTR)
 				continue;
-			die("select failed: %s\n", strerror(errno));
+			die("pselect: %s\n", strerror(errno));
 		}
-		clock_gettime(CLOCK_MONOTONIC, &now);
-
-		if (FD_ISSET(ttyfd, &rfd))
-			ttyread();
-
-		xev = 0;
+		/* Drain what's already readable, without changing ttywriteraw's
+		 * blocking fd contract or starving the X queue under bulk output. */
+		if (FD_ISSET(pty.fd, &readfds)) {
+			if (firstoutput) {
+				/* Mapping an empty window mustn't throttle the first PTY frame. */
+				nextframe = 0;
+				firstoutput = 0;
+			}
+			bytes = 0;
+			do {
+				bytes += ttyread();
+			} while (bytes < 65536 && poll(&pty, 1, 0) > 0);
+		}
 		while (XPending(xw.dpy)) {
-			xev = 1;
 			XNextEvent(xw.dpy, &ev);
-			if (XFilterEvent(&ev, None))
+			if (monitorevent(&ev)) {
+				moved = 1;
 				continue;
-			if (handler[ev.type])
-				(handler[ev.type])(&ev);
-		}
-
-		/*
-		 * To reduce flicker and tearing, when new content or event
-		 * triggers drawing, we first wait a bit to ensure we got
-		 * everything, and if nothing new arrives - we draw.
-		 * We start with trying to wait minlatency ms. If more content
-		 * arrives sooner, we retry with shorter and shorter periods,
-		 * and eventually draw even without idle after maxlatency ms.
-		 * Typically this results in low latency while interacting,
-		 * maximum latency intervals during `cat huge.txt`, and perfect
-		 * sync with periodic updates from animations/key-repeats/etc.
-		 */
-		if (FD_ISSET(ttyfd, &rfd) || xev) {
-			if (!drawing) {
-				trigger = now;
-				drawing = 1;
 			}
-			timeout = (maxlatency - TIMEDIFF(now, trigger)) \
-			          / maxlatency * minlatency;
-			if (timeout > 0)
-				continue;  /* we have time, try to find idle */
-		}
-
-		/* idle detected or maxlatency exhausted -> draw */
-		timeout = -1;
-		if (blinktimeout && tattrset(ATTR_BLINK)) {
-			timeout = blinktimeout - TIMEDIFF(now, lastblink);
-			if (timeout <= 0) {
-				if (-timeout > blinktimeout) /* start visible */
-					win.mode |= MODE_BLINK;
-				win.mode ^= MODE_BLINK;
-				tsetdirtattr(ATTR_BLINK);
-				lastblink = now;
-				timeout = blinktimeout;
+			if (ev.type == ConfigureNotify || ev.type == ReparentNotify)
+				moved = 1;
+			if (ev.type == KeyPress && needim) {
+				needim = 0;
+				ximinit();
+			}
+			if (ev.type == KeymapNotify) {
+				kittyfocus(ev.xkeymap.key_vector);
+			} else if (ev.type == KeyPress || ev.type == KeyRelease) {
+				int action = kittyaction(&ev.xkey);
+				/* Filter first, but still close events already sent to the PTY. */
+				if (action && (!XFilterEvent(&ev, None) || action == KEY_RELEASE))
+					kpress(&ev.xkey, action);
+			} else if (ev.type < LASTEvent && !XFilterEvent(&ev, None) && handler[ev.type]) {
+				handler[ev.type](&ev);
+				if (ev.type != Expose && ev.type != ConfigureNotify)
+					xrequestframe();
 			}
 		}
-
-		draw();
-		XFlush(xw.dpy);
-		drawing = 0;
+		now = nowms();
+		if (syncend && now >= syncend)
+			syncend = 0;
+		if (nextblink && now >= nextblink) {
+			win.mode ^= MODE_BLINK;
+			tsetdirtattr(ATTR_BLINK);
+			nextblink = now + blinktimeout;
+			xrequestframe();
+		}
+		present(now);
+		if (needim && !firstoutput && !pending && nextframe && IS_SET(MODE_VISIBLE)) {
+			needim = 0;
+			ximinit();
+		}
+		if (probe && nextframe && (!firstoutput || outputfonts[0].name)) {
+			/* Default path: send the first PTY frame before querying RandR. */
+			probe = 0;
+			watch = monitorinit(xw.dpy, RootWindow(xw.dpy, xw.scr));
+			moved = 1;
+		}
+		if (watch && moved)
+			selectoutput();
+		moved = 0;
 	}
 }
 
@@ -2091,6 +2431,14 @@ main(int argc, char *argv[])
 	} ARGEND;
 
 run:
+	if (getenv("ST_FRAME_HZ")) {
+		const char *value = getenv("ST_FRAME_HZ");
+		char *end;
+		long hz = strtol(value, &end, 10);
+		if (end == value || *end || hz < 0 || hz > 1000)
+			die("ST_FRAME_HZ: expected 0 (auto) or 1..1000\n");
+		framehz = hz;
+	}
 	if (argc > 0) /* eat all remaining arguments */
 		opt_cmd = argv;
 
@@ -2102,10 +2450,9 @@ run:
 	cols = MAX(cols, 1);
 	rows = MAX(rows, 1);
 	tnew(cols, rows);
-	xinit(cols, rows);
-	xsetenv();
+	int ptyfd = xinit(cols, rows);
 	selinit();
-	run();
+	run(ptyfd);
 
 	return 0;
 }

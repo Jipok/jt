@@ -1,0 +1,10 @@
+/notes/
+/AGENTS.md
+/st
+/jt
+/st-*.tar.gz
+/jt-*.tar.gz
+/config.h
+*.o
+*.rej
+*.orig

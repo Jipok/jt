@@ -109,10 +109,25 @@ typedef struct {
 	int alt;
 } Selection;
 
+/* History slots own former screen rows. Allocate cells only as output arrives. */
+#include "reflow.h"
+typedef struct {
+	HistoryRow *slots;
+	int next, len, offset;
+} History;
+
 /* Internal representation of the screen */
+/* The first entry is the base mode; pushes evict it when full. */
+typedef struct {
+	unsigned char flags[16], top;
+} KeyStack;
+
 typedef struct {
 	int row;      /* nb row */
 	int col;      /* nb col */
+	History hist;
+	KeyStack keys[2];
+	TCursor saved[2];
 	Line *line;   /* screen */
 	Line *alt;    /* alternate screen */
 	int *dirty;   /* dirtyness of lines */
@@ -185,7 +200,7 @@ static void tnewline(int);
 static void tputtab(int);
 static void tputc(Rune);
 static void treset(void);
-static void tscrollup(int, int);
+static void tscrollup(int, int, int);
 static void tscrolldown(int, int);
 static void tsetattr(const int *, int);
 static void tsetchar(Rune, const Glyph *, int, int);
@@ -202,13 +217,11 @@ static int32_t tdefcolor(const int *, int *, int);
 static void tdeftran(char);
 static void tstrsequence(uchar);
 
-static void drawregion(int, int, int, int);
 
 static void selnormalize(void);
 static void selscroll(int, int);
 static void selsnap(int *, int *, int);
 
-static size_t utf8decode(const char *, Rune *, size_t);
 static Rune utf8decodebyte(char, size_t *);
 static char utf8encodebyte(Rune, size_t);
 static size_t utf8validate(Rune *, size_t);
@@ -404,15 +417,86 @@ selinit(void)
 	sel.ob.x = -1;
 }
 
+static int
+viewoffset(void)
+{
+	return IS_SET(MODE_ALTSCREEN) ? 0 : term.hist.offset;
+}
+
+/* Logical y: negative in saved history, nonnegative on the live screen. */
+static Line
+lineat(int y)
+{
+	History *h = &term.hist;
+	if (y >= 0) return term.line[y];
+	HistoryRow *r = &h->slots[(h->next + y + historyrows) % historyrows];
+	if (r->capacity < term.col) {
+		r->cells = xrealloc(r->cells, term.col * sizeof(Glyph));
+		for (int x = r->capacity; x < term.col; ++x)
+			r->cells[x] = (Glyph){.u=' ', .fg=defaultfg, .bg=defaultbg};
+		r->capacity = term.col;
+	}
+	return r->cells;
+}
+
+/* Transfer ownership, recycling the evicted row as the new blank live row. */
+static Line
+archive(Line line)
+{
+	History *h = &term.hist;
+	if (!h->slots) {
+		h->slots = xmalloc(historyrows * sizeof(*h->slots));
+		memset(h->slots, 0, historyrows * sizeof(*h->slots));
+	}
+	HistoryRow old = h->slots[h->next];
+	h->slots[h->next] = (HistoryRow){line, term.col, term.col, rowused(line,term.col)};
+	h->next = (h->next + 1) % historyrows;
+	h->len = MIN(historyrows, h->len + 1);
+	return old.capacity == term.col ? old.cells : xrealloc(old.cells, term.col * sizeof(Glyph));
+}
+
+static void
+clearhistory(void)
+{
+	History *h = &term.hist;
+	for (int i = 0; i < h->len; ++i) free(h->slots[i].cells);
+	free(h->slots);
+	*h = (History){0};
+	selclear();
+	tfulldirt();
+}
+
+int
+thistorypage(int dir)
+{
+	if (IS_SET(MODE_ALTSCREEN) || historyrows <= 0) return 0;
+	int y = term.hist.offset + dir * MAX(term.row-1, 1);
+	term.hist.offset = LIMIT(y, 0, term.hist.len);
+	tfulldirt();
+	xrequestframe();
+	return 1;
+}
+
+void
+thistorybottom(void)
+{
+	if (viewoffset()) {
+		term.hist.offset = 0;
+		tfulldirt();
+		xrequestframe();
+	}
+}
+
 int
 tlinelen(int y)
 {
 	int i = term.col;
+	Line line = lineat(y);
 
-	if (term.line[y][i - 1].mode & ATTR_WRAP)
+	if (line[i - 1].mode & ATTR_WRAP)
 		return i;
 
-	while (i > 0 && term.line[y][i - 1].u == ' ')
+	while (i > 0 && line[i - 1].u == ' ')
 		--i;
 
 	return i;
@@ -427,7 +511,7 @@ selstart(int col, int row, int snap)
 	sel.alt = IS_SET(MODE_ALTSCREEN);
 	sel.snap = snap;
 	sel.oe.x = sel.ob.x = col;
-	sel.oe.y = sel.ob.y = row;
+	sel.oe.y = sel.ob.y = row - viewoffset();
 	selnormalize();
 
 	if (sel.snap != 0)
@@ -454,7 +538,7 @@ selextend(int col, int row, int type, int done)
 	oldtype = sel.type;
 
 	sel.oe.x = col;
-	sel.oe.y = row;
+	sel.oe.y = row - viewoffset();
 	selnormalize();
 	sel.type = type;
 
@@ -492,8 +576,8 @@ selnormalize(void)
 		sel.ne.x = term.col - 1;
 }
 
-int
-selected(int x, int y)
+static int
+selectedat(int x, int y)
 {
 	if (sel.mode == SEL_EMPTY || sel.ob.x == -1 ||
 			sel.alt != IS_SET(MODE_ALTSCREEN))
@@ -506,6 +590,12 @@ selected(int x, int y)
 	return BETWEEN(y, sel.nb.y, sel.ne.y)
 	    && (y != sel.nb.y || x >= sel.nb.x)
 	    && (y != sel.ne.y || x <= sel.ne.x);
+}
+
+int
+selected(int x, int y)
+{
+	return selectedat(x, y - viewoffset());
 }
 
 void
@@ -521,7 +611,7 @@ selsnap(int *x, int *y, int direction)
 		 * Snap around if the word wraps around at the end or
 		 * beginning of a line.
 		 */
-		prevgp = &term.line[*y][*x];
+		prevgp = &lineat(*y)[*x];
 		prevdelim = ISDELIM(prevgp->u);
 		for (;;) {
 			newx = *x + direction;
@@ -529,21 +619,21 @@ selsnap(int *x, int *y, int direction)
 			if (!BETWEEN(newx, 0, term.col - 1)) {
 				newy += direction;
 				newx = (newx + term.col) % term.col;
-				if (!BETWEEN(newy, 0, term.row - 1))
+				if (!BETWEEN(newy, sel.alt ? 0 : -term.hist.len, term.row - 1))
 					break;
 
 				if (direction > 0)
 					yt = *y, xt = *x;
 				else
 					yt = newy, xt = newx;
-				if (!(term.line[yt][xt].mode & ATTR_WRAP))
+				if (!(lineat(yt)[xt].mode & ATTR_WRAP))
 					break;
 			}
 
 			if (newx >= tlinelen(newy))
 				break;
 
-			gp = &term.line[newy][newx];
+			gp = &lineat(newy)[newx];
 			delim = ISDELIM(gp->u);
 			if (!(gp->mode & ATTR_WDUMMY) && (delim != prevdelim
 					|| (delim && gp->u != prevgp->u)))
@@ -563,15 +653,15 @@ selsnap(int *x, int *y, int direction)
 		 */
 		*x = (direction < 0) ? 0 : term.col - 1;
 		if (direction < 0) {
-			for (; *y > 0; *y += direction) {
-				if (!(term.line[*y-1][term.col-1].mode
+			for (; *y > (sel.alt ? 0 : -term.hist.len); *y += direction) {
+				if (!(lineat(*y-1)[term.col-1].mode
 						& ATTR_WRAP)) {
 					break;
 				}
 			}
 		} else if (direction > 0) {
 			for (; *y < term.row-1; *y += direction) {
-				if (!(term.line[*y][term.col-1].mode
+				if (!(lineat(*y)[term.col-1].mode
 						& ATTR_WRAP)) {
 					break;
 				}
@@ -588,7 +678,7 @@ getsel(void)
 	int y, bufsize, lastx, linelen;
 	const Glyph *gp, *last;
 
-	if (sel.ob.x == -1)
+	if (sel.ob.x == -1 || sel.alt != IS_SET(MODE_ALTSCREEN))
 		return NULL;
 
 	bufsize = (term.col+1) * (sel.ne.y-sel.nb.y+1) * UTF_SIZ;
@@ -602,18 +692,19 @@ getsel(void)
 		}
 
 		if (sel.type == SEL_RECTANGULAR) {
-			gp = &term.line[y][sel.nb.x];
+			gp = &lineat(y)[sel.nb.x];
 			lastx = sel.ne.x;
 		} else {
-			gp = &term.line[y][sel.nb.y == y ? sel.nb.x : 0];
+			gp = &lineat(y)[sel.nb.y == y ? sel.nb.x : 0];
 			lastx = (sel.ne.y == y) ? sel.ne.x : term.col-1;
 		}
-		last = &term.line[y][MIN(lastx, linelen-1)];
-		while (last >= gp && last->u == ' ')
+		last = lineat(y) + MIN(lastx+1, linelen);
+		int wrapped = lineat(y)[term.col-1].mode & ATTR_WRAP;
+		while (!wrapped && last > gp && last[-1].u == ' ')
 			--last;
 
-		for ( ; gp <= last; ++gp) {
-			if (gp->mode & ATTR_WDUMMY)
+		for (; gp < last; ++gp) {
+			if (gp->mode & (ATTR_WDUMMY|ATTR_WPAD))
 				continue;
 
 			ptr += utf8encode(gp->u, ptr);
@@ -629,7 +720,7 @@ getsel(void)
 		 * FIXME: Fix the computer world.
 		 */
 		if ((y < sel.ne.y || lastx >= linelen) &&
-		    (!(last->mode & ATTR_WRAP) || sel.type == SEL_RECTANGULAR))
+		    (!wrapped || sel.type == SEL_RECTANGULAR))
 			*ptr++ = '\n';
 	}
 	*ptr = 0;
@@ -782,7 +873,8 @@ ttynew(const char *line, char *cmd, const char *out, char **args)
 	}
 
 	/* seems to work fine on linux, openbsd and freebsd */
-	if (openpty(&m, &s, NULL, NULL, NULL) < 0)
+	struct winsize initial = {.ws_row = term.row, .ws_col = term.col};
+	if (openpty(&m, &s, NULL, NULL, &initial) < 0)
 		die("openpty failed: %s\n", strerror(errno));
 
 	switch (pid = fork()) {
@@ -807,10 +899,6 @@ ttynew(const char *line, char *cmd, const char *out, char **args)
 		execsh(cmd, args);
 		break;
 	default:
-#ifdef __OpenBSD__
-		if (pledge("stdio rpath tty proc", NULL) == -1)
-			die("pledge\n");
-#endif
 		close(s);
 		cmdfd = m;
 		signal(SIGCHLD, sigchld);
@@ -955,9 +1043,10 @@ tattrset(int attr)
 {
 	int i, j;
 
-	for (i = 0; i < term.row-1; i++) {
-		for (j = 0; j < term.col-1; j++) {
-			if (term.line[i][j].mode & attr)
+	for (i = 0; i < term.row; i++) {
+		Line line = lineat(i - viewoffset());
+		for (j = 0; j < term.col; j++) {
+			if (line[j].mode & attr)
 				return 1;
 		}
 	}
@@ -969,6 +1058,8 @@ void
 tsetdirt(int top, int bot)
 {
 	int i;
+	top += viewoffset(); bot += viewoffset();
+	if (bot < 0 || top >= term.row) return;
 
 	if (term.row <= 0)
 		return;
@@ -985,10 +1076,11 @@ tsetdirtattr(int attr)
 {
 	int i, j;
 
-	for (i = 0; i < term.row-1; i++) {
-		for (j = 0; j < term.col-1; j++) {
-			if (term.line[i][j].mode & attr) {
-				tsetdirt(i, i);
+	for (i = 0; i < term.row; i++) {
+		Line line = lineat(i-viewoffset());
+		for (j = 0; j < term.col; j++) {
+			if (line[j].mode & attr) {
+				term.dirty[i] = 1;
 				break;
 			}
 		}
@@ -998,13 +1090,13 @@ tsetdirtattr(int attr)
 void
 tfulldirt(void)
 {
-	tsetdirt(0, term.row-1);
+	tsetdirt(-viewoffset(), term.row-1);
 }
 
 void
 tcursor(int mode)
 {
-	static TCursor c[2];
+	TCursor *c = term.saved;
 	int alt = IS_SET(MODE_ALTSCREEN);
 
 	if (mode == CURSOR_SAVE) {
@@ -1012,6 +1104,7 @@ tcursor(int mode)
 	} else if (mode == CURSOR_LOAD) {
 		term.c = c[alt];
 		tmoveto(c[alt].x, c[alt].y);
+		term.c.state |= c[alt].state & CURSOR_WRAPNEXT;
 	}
 }
 
@@ -1032,6 +1125,7 @@ treset(void)
 	term.top = 0;
 	term.bot = term.row - 1;
 	term.mode = MODE_WRAP|MODE_UTF8;
+	memset(term.keys, 0, sizeof term.keys);
 	memset(term.trantbl, CS_USA, sizeof(term.trantbl));
 	term.charset = 0;
 
@@ -1059,19 +1153,44 @@ tswapscreen(void)
 	term.line = term.alt;
 	term.alt = tmp;
 	term.mode ^= MODE_ALTSCREEN;
+	if (sel.ob.x >= 0 && sel.alt == !!IS_SET(MODE_ALTSCREEN)) selnormalize();
 	tfulldirt();
+}
+
+/* Per visible row: 0 = unchanged, 1 = repaint, 2+y = copy row y from
+ * the last presented pixmap. Compose scrolls until draw(), never mutate
+ * the published image while a synchronized update is open. */
+static void
+scrollrows(int top, int bottom, int n, int reuse)
+{
+	if (!n) return;
+	if (!reuse) {
+		tsetdirt(top, bottom);
+		return;
+	}
+	int step = n > 0 ? -1 : 1;
+	for (int y = n > 0 ? bottom : top; BETWEEN(y, top, bottom); y += step) {
+		int src = y - n;
+		if (!BETWEEN(src, top, bottom) || term.dirty[src] == 1) {
+			term.dirty[y] = 1;
+		} else {
+			int old = term.dirty[src] ? term.dirty[src]-2 : src;
+			/* The old cursor is an overlay in the source pixels. */
+			term.dirty[y] = old == y ? 0 : old == term.ocy ? 1 : 2+old;
+		}
+	}
 }
 
 void
 tscrolldown(int orig, int n)
 {
-	int i;
+	int i, reuse = !viewoffset() && sel.ob.x == -1;
 	Line temp;
 
 	LIMIT(n, 0, term.bot-orig+1);
 
-	tsetdirt(orig, term.bot-n);
 	tclearregion(0, term.bot-n+1, term.col-1, term.bot);
+	scrollrows(orig, term.bot, n, reuse);
 
 	for (i = term.bot; i >= orig+n; i--) {
 		temp = term.line[i];
@@ -1083,15 +1202,26 @@ tscrolldown(int orig, int n)
 }
 
 void
-tscrollup(int orig, int n)
+tscrollup(int orig, int n, int save)
 {
-	int i;
+	int i, pinned = viewoffset(), reuse = !pinned && sel.ob.x == -1;
 	Line temp;
 
 	LIMIT(n, 0, term.bot-orig+1);
-
-	tclearregion(0, orig, term.col-1, orig+n-1);
-	tsetdirt(orig+n, term.bot);
+	save = save && historyrows > 0 && !IS_SET(MODE_ALTSCREEN) &&
+	       orig == 0 && term.bot == term.row-1;
+	if (save) {
+		for (i = 0; i < n; ++i)
+			term.line[i] = archive(term.line[i]);
+		if (pinned) term.hist.offset = MIN(pinned+n, term.hist.len);
+		if (!sel.alt && sel.ob.x != -1) {
+			sel.ob.y -= n; sel.oe.y -= n; sel.nb.y -= n; sel.ne.y -= n;
+			if (sel.nb.y < -term.hist.len) selclear();
+		}
+	} else {
+		tclearregion(0, orig, term.col-1, orig+n-1);
+	}
+	scrollrows(orig, term.bot, -n, reuse);
 
 	for (i = orig; i <= term.bot-n; i++) {
 		temp = term.line[i];
@@ -1099,7 +1229,12 @@ tscrollup(int orig, int n)
 		term.line[i+n] = temp;
 	}
 
-	selscroll(orig, -n);
+	if (save) {
+		tclearregion(0, term.bot-n+1, term.col-1, term.bot);
+		if (pinned && pinned+n > term.hist.len) tfulldirt();
+	} else {
+		selscroll(orig, -n);
+	}
 }
 
 void
@@ -1128,7 +1263,7 @@ tnewline(int first_col)
 	int y = term.c.y;
 
 	if (y == term.bot) {
-		tscrollup(term.top, 1);
+		tscrollup(term.top, 1, 1);
 	} else {
 		y++;
 	}
@@ -1146,6 +1281,9 @@ csiparse(void)
 	if (*p == '?') {
 		csiescseq.priv = 1;
 		p++;
+	} else if (csiescseq.len > 1 && csiescseq.buf[csiescseq.len-1] == 'u' &&
+	           (*p == '>' || *p == '<' || *p == '=')) {
+		csiescseq.priv = *p++;
 	}
 
 	csiescseq.buf[csiescseq.len] = '\0';
@@ -1224,8 +1362,8 @@ tsetchar(Rune u, const Glyph *attr, int x, int y)
 			term.line[y][x-1].mode &= ~ATTR_WIDE;
 		}
 	}
-
-	term.dirty[y] = 1;
+	int vy = y + viewoffset();
+	if (vy < term.row) term.dirty[vy] = 1;
 	term.line[y][x] = *attr;
 	term.line[y][x].u = u;
 }
@@ -1246,11 +1384,11 @@ tclearregion(int x1, int y1, int x2, int y2)
 	LIMIT(y1, 0, term.row-1);
 	LIMIT(y2, 0, term.row-1);
 
+	tsetdirt(y1,y2);
 	for (y = y1; y <= y2; y++) {
-		term.dirty[y] = 1;
 		for (x = x1; x <= x2; x++) {
 			gp = &term.line[y][x];
-			if (selected(x, y))
+			if (selectedat(x, y))
 				selclear();
 			gp->fg = term.c.attr.fg;
 			gp->bg = term.c.attr.bg;
@@ -1305,7 +1443,7 @@ void
 tdeleteline(int n)
 {
 	if (BETWEEN(term.c.y, term.top, term.bot))
-		tscrollup(term.c.y, n);
+		tscrollup(term.c.y, n, 0);
 }
 
 int32_t
@@ -1567,6 +1705,9 @@ tsetmode(int priv, int set, const int *args, int narg)
 			case 1048: /* save/restore cursor (like DECSC/DECRC) */
 				tcursor((set) ? CURSOR_SAVE : CURSOR_LOAD);
 				break;
+			case 2026: /* synchronized output */
+				xsyncupdate(set);
+				break;
 			case 2004: /* 2004: bracketed paste mode */
 				xsetmode(set, MODE_BRCKTPASTE);
 				break;
@@ -1612,6 +1753,49 @@ tsetmode(int priv, int set, const int *args, int narg)
 	}
 }
 
+int
+tkeyflags(void)
+{
+	KeyStack *s = &term.keys[!!IS_SET(MODE_ALTSCREEN)];
+	return s->flags[s->top];
+}
+
+static void
+keymode(void)
+{
+	KeyStack *s = &term.keys[!!IS_SET(MODE_ALTSCREEN)];
+	int arg = csiescseq.arg[0], flags = MAX(arg, 0) & KEY_FLAGS;
+	switch (csiescseq.priv) {
+	case 1: {
+		char reply[16];
+		int n = snprintf(reply, sizeof reply, "\033[?%du", tkeyflags());
+		ttywrite(reply, n, 0);
+		break;
+	}
+	case '>':
+		if (s->top == LEN(s->flags)-1)
+			memmove(s->flags, s->flags+1, s->top);
+		else
+			++s->top;
+		s->flags[s->top] = flags;
+		break;
+	case '<':
+		arg = MAX(1, arg);
+		if (arg > s->top)
+			s->flags[s->top = 0] = 0;
+		else
+			s->top -= arg;
+		break;
+	case '=':
+		switch (csiescseq.narg < 2 ? 1 : csiescseq.arg[1]) {
+		case 1: s->flags[s->top] = flags; break;
+		case 2: s->flags[s->top] |= flags; break;
+		case 3: s->flags[s->top] &= ~flags; break;
+		}
+		break;
+	}
+}
+
 void
 csihandle(void)
 {
@@ -1624,6 +1808,13 @@ csihandle(void)
 		fprintf(stderr, "erresc: unknown csi ");
 		csidump();
 		/* die(""); */
+		break;
+	case '$': /* DECRQM */
+		if (!csiescseq.priv || csiescseq.mode[1] != 'p' ||
+		    csiescseq.narg != 1 || csiescseq.arg[0] != 2026)
+			goto unknown;
+		len = snprintf(buf, sizeof(buf), "\033[?2026;%d$y", xsyncactive() ? 1 : 2);
+		ttywrite(buf, len, 0);
 		break;
 	case '@': /* ICH -- Insert <n> blank char */
 		DEFAULT(csiescseq.arg[0], 1);
@@ -1725,6 +1916,9 @@ csihandle(void)
 				tclearregion(0, 0, term.col-1, term.c.y-1);
 			tclearregion(0, term.c.y, term.c.x, term.c.y);
 			break;
+		case 3: /* ED 3: erase saved lines, not the live screen */
+			if (!IS_SET(MODE_ALTSCREEN)) clearhistory();
+			break;
 		case 2: /* all */
 			tclearregion(0, 0, term.col-1, term.row-1);
 			break;
@@ -1749,7 +1943,7 @@ csihandle(void)
 	case 'S': /* SU -- Scroll <n> line up */
 		if (csiescseq.priv) break;
 		DEFAULT(csiescseq.arg[0], 1);
-		tscrollup(term.top, csiescseq.arg[0]);
+		tscrollup(term.top, csiescseq.arg[0], 1);
 		break;
 	case 'T': /* SD -- Scroll <n> line down */
 		DEFAULT(csiescseq.arg[0], 1);
@@ -1816,12 +2010,11 @@ csihandle(void)
 	case 's': /* DECSC -- Save cursor position (ANSI.SYS) */
 		tcursor(CURSOR_SAVE);
 		break;
-	case 'u': /* DECRC -- Restore cursor position (ANSI.SYS) */
-		if (csiescseq.priv) {
-			goto unknown;
-		} else {
+	case 'u':
+		if (csiescseq.priv)
+			keymode();
+		else /* DECRC -- Restore cursor position (ANSI.SYS) */
 			tcursor(CURSOR_LOAD);
-		}
 		break;
 	case ' ':
 		switch (csiescseq.mode[1]) {
@@ -2342,7 +2535,7 @@ eschandle(uchar ascii)
 		return 0;
 	case 'D': /* IND -- Linefeed */
 		if (term.c.y == term.bot) {
-			tscrollup(term.top, 1);
+			tscrollup(term.top, 1, 1);
 		} else {
 			tmoveto(term.c.x, term.c.y+1);
 		}
@@ -2364,6 +2557,8 @@ eschandle(uchar ascii)
 		ttywrite(vtiden, strlen(vtiden), 0);
 		break;
 	case 'c': /* RIS -- Reset to initial state */
+		clearhistory();
+		xsyncupdate(0);
 		treset();
 		resettitle();
 		xloadcols();
@@ -2500,12 +2695,12 @@ check_control_code:
 		 */
 		return;
 	}
-	if (selected(term.c.x, term.c.y))
+	if (selectedat(term.c.x, term.c.y))
 		selclear();
 
 	gp = &term.line[term.c.y][term.c.x];
 	if (IS_SET(MODE_WRAP) && (term.c.state & CURSOR_WRAPNEXT)) {
-		gp->mode |= ATTR_WRAP;
+		term.line[term.c.y][term.col-1].mode |= ATTR_WRAP;
 		tnewline(1);
 		gp = &term.line[term.c.y][term.c.x];
 	}
@@ -2515,10 +2710,13 @@ check_control_code:
 		gp->mode &= ~ATTR_WIDE;
 	}
 
-	if (term.c.x+width > term.col) {
-		if (IS_SET(MODE_WRAP))
+	if (term.c.x+width > term.col && term.col > 1) {
+		if (IS_SET(MODE_WRAP)) {
+			if (gp->u==' ' && !gp->mode) gp->mode |= ATTR_WPAD;
+			gp->mode |= ATTR_WRAP;
+			tsetdirt(term.c.y,term.c.y);
 			tnewline(1);
-		else
+		} else
 			tmoveto(term.col - width, term.c.y);
 		gp = &term.line[term.c.y][term.c.x];
 	}
@@ -2552,8 +2750,8 @@ twrite(const char *buf, int buflen, int show_ctrl)
 	int n;
 
 	for (n = 0; n < buflen; n += charsize) {
-		if (IS_SET(MODE_UTF8)) {
-			/* process a complete utf8 char */
+		if ((uchar)buf[n] >= 0x80 && IS_SET(MODE_UTF8)) {
+			/* process a complete multibyte UTF-8 character */
 			charsize = utf8decode(buf + n, &u, buflen - n);
 			if (charsize == 0)
 				break;
@@ -2573,89 +2771,123 @@ twrite(const char *buf, int buflen, int show_ctrl)
 		}
 		tputc(u);
 	}
+	if (n)
+		xrequestframe();
 	return n;
+}
+
+static Line
+fitline(Line p, int old, int col)
+{
+	if (old != col) p = xrealloc(p, col*sizeof(Glyph));
+	for (int x=old; x<col; ++x) p[x] = emptycell();
+	return p;
+}
+
+static Line *
+rectresize(Line *lines, int col, int row, int shift)
+{
+	Line *out = xmalloc(row*sizeof(*out));
+	for (int i=0; i<shift; ++i) free(lines[i]);
+	int n = MIN(row,term.row-shift);
+	for (int i=0; i<n; ++i) {
+		out[i] = fitline(lines[i+shift],term.col,col);
+		if (col<term.col && (out[i][col-1].mode & ATTR_WIDE)) out[i][col-1] = emptycell();
+	}
+	for (int i=n+shift; i<term.row; ++i) free(lines[i]);
+	for (int i=n; i<row; ++i) out[i] = fitline(NULL,0,col);
+	free(lines);
+	return out;
+}
+
+static void
+restoremark(TCursor *c, FlowMark m, int top, int row)
+{
+	c->x = m.nx;
+	c->y = m.ny-top; LIMIT(c->y,0,row-1);
+	MODBIT(c->state,m.pending,CURSOR_WRAPNEXT);
+}
+
+static Line *
+mainresize(Line *main, int col, int rows, TCursor *cursor)
+{
+	History *h = &term.hist;
+	int oldlen = h->len, limit = MAX(0,historyrows);
+	int selected = sel.ob.x >= 0 && !sel.alt && sel.type == SEL_REGULAR;
+	TCursor *saved = &term.saved[0];
+	enum { LIVE, SAVED, TOP, VIEW, START, END, NMARKS };
+	FlowMark m[NMARKS] = {
+		[LIVE]={cursor->x,oldlen+cursor->y,!!(cursor->state & CURSOR_WRAPNEXT)},
+		[SAVED]={saved->x,oldlen+saved->y,!!(saved->state & CURSOR_WRAPNEXT)},
+		[TOP]={0,oldlen}, [VIEW]={0,oldlen-h->offset},
+		[START]={sel.ob.x,selected ? oldlen+sel.ob.y : -1},
+		[END]={sel.oe.x,selected ? oldlen+sel.oe.y : -1}
+	};
+	Flow f = {.col=col,.cap=limit+rows,.stop=INT_MAX};
+	f.rows = xmalloc(f.cap*sizeof(*f.rows));
+	memset(f.rows,0,f.cap*sizeof(*f.rows));
+	int last = MAX(cursor->y,saved->y);
+	if (selected) last = MAX(last,MAX(sel.ob.y,sel.oe.y));
+	for (int y=term.row-1; y>last; --y) {
+		if (rowused(main[y],term.col)) { last=y; break; }
+		free(main[y]);
+	}
+	for (int y=0; y<oldlen; ++y)
+		flowrow(&f,h->slots[(h->next-oldlen+y+limit)%limit],y,m,NMARKS,rows);
+	for (int y=0; y<=last; ++y) {
+		if (y==last) main[y][term.col-1].mode &= ~ATTR_WRAP;
+		HistoryRow r = {main[y],term.col,term.col,rowused(main[y],term.col)};
+		flowrow(&f,r,oldlen+y,m,NMARKS,rows);
+	}
+	free(main);
+	int top = MAX(f.total-rows, m[TOP].ny-MAX(0,rows-term.row));
+	top = MAX(0,MIN(top,m[LIVE].ny));
+	int len = MIN(limit,top), first = top-len;
+	int offset = h->offset ? top-m[VIEW].ny : 0;
+	LIMIT(offset,0,len);
+	if (len && !h->slots) h->slots = xmalloc(limit*sizeof(*h->slots));
+	if (h->slots) memset(h->slots,0,limit*sizeof(*h->slots));
+	for (int i=0; i<len; ++i) h->slots[i] = f.rows[(first+i)%f.cap];
+	h->len=len; h->next=len==limit ? 0 : len; h->offset=offset;
+	Line *out = xmalloc(rows*sizeof(*out));
+	for (int i=0; i<rows; ++i) {
+		HistoryRow r = top+i<f.total ? f.rows[(top+i)%f.cap] : (HistoryRow){0};
+		out[i] = fitline(r.cells,r.capacity,col);
+	}
+	for (int i=MAX(0,f.total-f.cap); i<first; ++i) free(f.rows[i%f.cap].cells);
+	free(f.rows);
+	restoremark(saved,m[SAVED],top,rows); restoremark(cursor,m[LIVE],top,rows);
+	if (selected && m[START].ny>=first && m[END].ny>=first &&
+	    m[START].ny<f.total && m[END].ny<f.total) {
+		sel.ob.x=m[START].nx; sel.ob.y=m[START].ny-top;
+		sel.oe.x=m[END].nx; sel.oe.y=m[END].ny-top;
+	} else selclear();
+	return out;
 }
 
 void
 tresize(int col, int row)
 {
-	int i;
-	int minrow = MIN(row, term.row);
-	int mincol = MIN(col, term.col);
-	int *bp;
-	TCursor c;
+	if (col<1 || row<1) return;
+	if (col==term.col && row==term.row) { tfulldirt(); return; }
+	int alt = !!IS_SET(MODE_ALTSCREEN);
+	Line **main = alt ? &term.alt : &term.line, **other = alt ? &term.line : &term.alt;
+	TCursor *ac = alt ? &term.c : &term.saved[1];
+	int shift = MAX(0,ac->y-row+1);
+	*other = rectresize(*other,col,row,shift);
+	ac->y -= shift; LIMIT(ac->x,0,col-1);
+	ac->state &= ~CURSOR_WRAPNEXT;
+	LIMIT(term.saved[1].x,0,col-1); LIMIT(term.saved[1].y,0,row-1);
+	*main = term.row ? mainresize(*main,col,row,alt ? &term.saved[0] : &term.c)
+	                 : rectresize(NULL,col,row,0);
+	term.tabs = xrealloc(term.tabs,col*sizeof(*term.tabs));
+	for (int x=term.col; x<col; ++x) term.tabs[x] = x>0 && !(x%tabspaces);
+	term.dirty = xrealloc(term.dirty,row*sizeof(*term.dirty));
+	term.col=col; term.row=row; tsetscroll(0,row-1);
+	if (sel.ob.x>=0 && !alt) selnormalize();
+	tfulldirt();
 
-	if (col < 1 || row < 1) {
-		fprintf(stderr,
-		        "tresize: error resizing to %dx%d\n", col, row);
-		return;
-	}
 
-	/*
-	 * slide screen to keep cursor where we expect it -
-	 * tscrollup would work here, but we can optimize to
-	 * memmove because we're freeing the earlier lines
-	 */
-	for (i = 0; i <= term.c.y - row; i++) {
-		free(term.line[i]);
-		free(term.alt[i]);
-	}
-	/* ensure that both src and dst are not NULL */
-	if (i > 0) {
-		memmove(term.line, term.line + i, row * sizeof(Line));
-		memmove(term.alt, term.alt + i, row * sizeof(Line));
-	}
-	for (i += row; i < term.row; i++) {
-		free(term.line[i]);
-		free(term.alt[i]);
-	}
-
-	/* resize to new height */
-	term.line = xrealloc(term.line, row * sizeof(Line));
-	term.alt  = xrealloc(term.alt,  row * sizeof(Line));
-	term.dirty = xrealloc(term.dirty, row * sizeof(*term.dirty));
-	term.tabs = xrealloc(term.tabs, col * sizeof(*term.tabs));
-
-	/* resize each row to new width, zero-pad if needed */
-	for (i = 0; i < minrow; i++) {
-		term.line[i] = xrealloc(term.line[i], col * sizeof(Glyph));
-		term.alt[i]  = xrealloc(term.alt[i],  col * sizeof(Glyph));
-	}
-
-	/* allocate any new rows */
-	for (/* i = minrow */; i < row; i++) {
-		term.line[i] = xmalloc(col * sizeof(Glyph));
-		term.alt[i] = xmalloc(col * sizeof(Glyph));
-	}
-	if (col > term.col) {
-		bp = term.tabs + term.col;
-
-		memset(bp, 0, sizeof(*term.tabs) * (col - term.col));
-		while (--bp > term.tabs && !*bp)
-			/* nothing */ ;
-		for (bp += tabspaces; bp < term.tabs + col; bp += tabspaces)
-			*bp = 1;
-	}
-	/* update terminal size */
-	term.col = col;
-	term.row = row;
-	/* reset scrolling region */
-	tsetscroll(0, row-1);
-	/* make use of the LIMIT in tmoveto */
-	tmoveto(term.c.x, term.c.y);
-	/* Clearing both screens (it makes dirty all lines) */
-	c = term.c;
-	for (i = 0; i < 2; i++) {
-		if (mincol < col && 0 < minrow) {
-			tclearregion(mincol, 0, col - 1, minrow - 1);
-		}
-		if (0 < col && minrow < row) {
-			tclearregion(0, minrow, col - 1, row - 1);
-		}
-		tswapscreen();
-		tcursor(CURSOR_LOAD);
-	}
-	term.c = c;
 }
 
 void
@@ -2665,25 +2897,10 @@ resettitle(void)
 }
 
 void
-drawregion(int x1, int y1, int x2, int y2)
-{
-	int y;
-
-	for (y = y1; y < y2; y++) {
-		if (!term.dirty[y])
-			continue;
-
-		term.dirty[y] = 0;
-		xdrawline(term.line[y], x1, y, x2);
-	}
-}
-
-void
 draw(void)
 {
-	int cx = term.c.x, ocx = term.ocx, ocy = term.ocy;
-
-	if (!xstartdraw())
+	int cx = term.c.x, ocx = term.ocx, ocy = term.ocy, y;
+	if (!xstartdraw(term.dirty, term.row))
 		return;
 
 	/* adjust cursor position */
@@ -2694,12 +2911,18 @@ draw(void)
 	if (cx > 0 && (term.line[term.c.y][cx].mode & ATTR_WDUMMY))
 		cx--;
 
-	drawregion(0, 0, term.col, term.row);
-	xdrawcursor(cx, term.c.y, term.line[term.c.y][cx],
-			term.ocx, term.ocy, term.line[term.ocy][term.ocx]);
+	for (y = 0; y < term.row; ++y)
+		if (term.dirty[y] == 1)
+			xdrawline(lineat(y-viewoffset()), y);
+	if (!viewoffset()) {
+		xdrawcursor(cx, term.c.y, term.line[term.c.y][cx],
+		            term.ocx, term.ocy, term.line[term.ocy][term.ocx]);
+		term.dirty[term.ocy] = term.dirty[term.c.y] = 1;
+	}
 	term.ocx = cx;
 	term.ocy = term.c.y;
-	xfinishdraw();
+	xfinishdraw(term.dirty, term.row);
+	memset(term.dirty, 0, term.row * sizeof(*term.dirty));
 	if (ocx != term.ocx || ocy != term.ocy)
 		xximspot(term.ocx, term.ocy);
 }
@@ -2708,5 +2931,5 @@ void
 redraw(void)
 {
 	tfulldirt();
-	draw();
+	xrequestframe();
 }

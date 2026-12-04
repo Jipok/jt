@@ -159,7 +159,21 @@ Copy the selected text to the clipboard selection.
 .TP
 .B Ctrl-Shift-v
 Paste from the clipboard selection.
+.SH SCROLLBACK
+Shift-PageUp and Shift-PageDown browse saved rows of the main screen.
+Typing a key for the application returns to live output. The alternate screen
+has no saved history and receives the page keys normally. The historyrows
+setting limits retained rows (default 2000); 0 disables history.
+.SH ENVIRONMENT
+.TP
+.B ST_FRAME_HZ
+Redraw cap in Hz (1 to 1000), or 0 to follow the current RandR output.
+Without a usable mode, automatic mode uses 60 Hz. This is not vsync.
 .SH CUSTOMIZATION
+Optional output-specific font sizes in pixels can be set in outputfonts in
+config.h. Named profiles remember manual zoom for the lifetime of the window;
+unlisted outputs share the regular font and zoom. Refresh rate alone does not
+change the font.
 .B st
 can be customized by creating a custom config.h and (re)compiling the source
 code. This keeps it fast, secure and simple.

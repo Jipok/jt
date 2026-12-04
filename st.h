@@ -33,6 +33,7 @@ enum glyph_attribute {
 	ATTR_WRAP       = 1 << 8,
 	ATTR_WIDE       = 1 << 9,
 	ATTR_WDUMMY     = 1 << 10,
+	ATTR_WPAD       = 1 << 11, /* unused final cell before a wrapped wide glyph */
 	ATTR_BOLD_FAINT = ATTR_BOLD | ATTR_FAINT,
 };
 
@@ -86,6 +87,18 @@ void printsel(const Arg *);
 void sendbreak(const Arg *);
 void toggleprinter(const Arg *);
 
+enum keyflags {
+	KEY_DISAMBIGUATE = 1,
+	KEY_EVENTS = 2,
+	KEY_ALTERNATE = 4,
+	KEY_ALL = 8,
+	KEY_TEXT = 16,
+	KEY_FLAGS = KEY_DISAMBIGUATE | KEY_EVENTS | KEY_ALTERNATE | KEY_ALL | KEY_TEXT,
+};
+
+int tkeyflags(void);
+int thistorypage(int);
+void thistorybottom(void);
 int tattrset(int);
 void tnew(int, int);
 void tresize(int, int);
@@ -105,6 +118,7 @@ void selextend(int, int, int, int);
 int selected(int, int);
 char *getsel(void);
 
+size_t utf8decode(const char *, Rune *, size_t);
 size_t utf8encode(Rune, char *);
 
 void *xmalloc(size_t);
@@ -117,6 +131,7 @@ extern char *scroll;
 extern char *stty_args;
 extern char *vtiden;
 extern wchar_t *worddelimiters;
+extern int historyrows;
 extern int allowaltscreen;
 extern int allowwindowops;
 extern char *termname;
