@@ -46,7 +46,7 @@ key_buffer(void)
 {
 	/* An XIM commit without a physical key needs no X server. */
 	XKeyEvent e = {0};
-	const char text[] = "é\320\271", want[] = "\033[0;1;233:1081u";
+	const char text[] = "é\xd0\xb9", want[] = "\033[0;1;233:1081u";
 	char out[128], untouched[128];
 	memset(out, '!', sizeof out);
 	memcpy(untouched, out, sizeof out);
@@ -307,7 +307,7 @@ visible_url(void)
 	feed("\033[?1049h\033[Hhttp://example/\r\nnext\r\n\033[8mhttp://hidden");
 	CHECK(turlat(0, 0, uri) && !strcmp(uri, "http://example/"));
 	CHECK(!turlat(0, 1, uri) && !turlat(0, 2, uri));
-	feed("\033[4;1H\033[0mhttp://host/\320\277\321\203\321\202\321\214");
+	feed("\033[4;1H\033[0mhttp://host/\xd0\xbf\xd1\x83\xd1\x82\xd1\x8c");
 	CHECK(!turlat(2, 3, uri)); /* never open just the ASCII prefix */
 }
 

@@ -1,4 +1,4 @@
-# Unmodified st: end-to-end X11 + PTY benchmark
+# jt: end-to-end X11 + PTY benchmark
 
 Screen-model regression tests (from repository root, no X server needed):
 
@@ -9,51 +9,51 @@ LC_ALL=C.UTF-8 make check-reflow   # only the reflow cases
 
 These feed VT bytes to the real parser and check cursor, cells and copied text, not pixel hashes. They do not measure speed or require a special production binary.
 
-Current workload baseline: `../results/st-n3-all-{glamor,xvfb}.jsonl` (19 scenarios, two repetitions per server). Older nine-scenario files remain separate and are not valid A/B peers. Renderer-only measurements are **not** st measurements.
+The clean-upstream baseline is `../results/upstream-fdaadd5-n3-all-{glamor,xvfb}.jsonl` (19 scenarios, two repetitions per server). Files named `st-n3-all-*` are the older siduck reference, not jt. These measurements are local artifacts, not tracked release files. Older nine-scenario runs are not valid A/B peers for the full suite. Renderer-only measurements are **not** terminal measurements.
 
-This is a separate suite from the renderer microbenchmark in the parent folder. The same **unmodified terminal executable**, with its normal latency settings, runs an application in a real PTY on both servers. The `observe.c` helper is loaded into the Python observer, not into st. Requires Linux, local X11 with DAMAGE and XTEST, `xset`, Python 3, DejaVu Sans Mono. On the build host: pkg-config + x11, xtst, xdamage development headers. No Blend2D or SDL.
+The same **unmodified terminal executable**, with its normal latency settings, runs an application in a real PTY on both servers. The `observe.c` helper is loaded into the Python observer, not into st. Requires Linux, local X11 with DAMAGE and XTEST, `xset`, Python 3, DejaVu Sans Mono. On the build host: pkg-config + x11, xtst, xdamage development headers. No Blend2D or SDL.
 
 ```sh
 cd bench
 make build/st-observe.so
 # Timing only: fresh server, no whole-window readbacks; for Xorg pass --vt N.
-python3 xserver.py xvfb --suite latency -- --binary ../st --keys 40 --repeat 3
+python3 xserver.py xvfb --suite latency -- --binary ../jt --keys 40 --repeat 3
 # Optional third timestamp: build a separate st from the same objects with two linker hooks.
 make -C .. bench/build/st-flush-trace
 python3 xserver.py xvfb --suite latency -- --binary build/st-flush-trace --trace-flush
 # Run --verify-screen on a SEPARATE server invocation, not during latency measurements.
 # Quick check before longer runs:
-python3 xserver.py xvfb --suite st -- --binary ../st --scenes bars-120 input --seconds 1 --keys 5 --repeat 1
+python3 xserver.py xvfb --suite st -- --binary ../jt --scenes bars-120 input --seconds 1 --keys 5 --repeat 1
 # Same workload/settings, two different X servers. Spare machine + unused VT only for Xorg.
-python3 xserver.py xvfb --suite st -- --binary ../st > st-software.jsonl
-sudo python3 xserver.py xorg --vt 9 --suite st -- --binary ../st > st-native.jsonl
+python3 xserver.py xvfb --suite st -- --binary ../jt > st-software.jsonl
+sudo python3 xserver.py xorg --vt 9 --suite st -- --binary ../jt > st-native.jsonl
 python3 st/report_st.py st-native.jsonl st-software.jsonl
 # Quiet shell after a completed build. Start each condition on a fresh X server;
-# use siduck or a binary with local Shift+PageUp/Down scrollback. No alt screen.
-for n in 0 4000; do python3 xserver.py xvfb --suite st -- --binary ../st --history-lines "$n" --scenes history-input history-subcell history-drag --keys 32 --repeat 4 > "history-$n.jsonl"; done
-python3 xserver.py xvfb --suite st -- --binary ../st --scenes history-anchor --history-lines 4000
+# use a binary with local Shift+PageUp/Down scrollback. No alt screen.
+for n in 0 4000; do python3 xserver.py xvfb --suite st -- --binary ../jt --history-lines "$n" --scenes history-input history-subcell history-drag --keys 32 --repeat 4 > "history-$n.jsonl"; done
+python3 xserver.py xvfb --suite st -- --binary ../jt --scenes history-anchor --history-lines 4000
 # Flood the main screen (no alt buffer or frame pacing); use --verify-screen in a separate invocation.
-python3 xserver.py xvfb --suite st -- --binary ../st --scenes bulk-log bulk-input --bulk-mib 32 --repeat 3
+python3 xserver.py xvfb --suite st -- --binary ../jt --scenes bulk-log bulk-input --bulk-mib 32 --repeat 3
 # Actual CAVA is optional, not silently replaced by synthetic bars.
-python3 xserver.py xvfb --suite st -- --binary ../st --scenes cava-60 cava-120
+python3 xserver.py xvfb --suite st -- --binary ../jt --scenes cava-60 cava-120
 # Producer --hz and terminal --frame-hz are independent. The suite pins the latter
 # to 120 by default, recorded in JSON. To test normal auto selection / fallback:
-python3 xserver.py xvfb --no-randr --suite st -- --binary ../st --scenes cell-120 sync --frame-hz 0
+python3 xserver.py xvfb --no-randr --suite st -- --binary ../jt --scenes cell-120 sync --frame-hz 0
 # Full 19-case baseline including audio (on both Xorg and Xvfb):
-python3 xserver.py xvfb --suite st -- --binary ../st --real-cava --verify-screen --seconds 3 --repeat 2 --keys 40
+python3 xserver.py xvfb --suite st -- --binary ../jt --real-cava --verify-screen --seconds 3 --repeat 2 --keys 40
 # Protocol smoke, not a speed score: actual bytes from AD01 with both layout orders.
-python3 xserver.py xvfb --suite st -- --binary ../st --scenes keyboard --repeat 1
+python3 xserver.py xvfb --suite st -- --binary ../jt --scenes keyboard --repeat 1
 # URL gestures, wrapped URLs in history, mouse reporting and cursor images (python-xlib, XFIXES).
 # The opener in this test records arguments instead of launching a browser.
-python3 xserver.py xvfb --suite st -- --binary ../st --scenes links --width 180 --height 128 --repeat 1
+python3 xserver.py xvfb --suite st -- --binary ../jt --scenes links --width 180 --height 128 --repeat 1
 # Feature gate (new fork only): pixel hold, adjacent synchronized blocks, watchdog and DECRQM.
-python3 xserver.py xvfb --suite st -- --binary ../st --scenes sync --repeat 2
+python3 xserver.py xvfb --suite st -- --binary ../jt --scenes sync --repeat 2
 # Strict Kitty Keyboard: flags, actual repeat/release, modifiers and XIM text for ordinary keys.
-python3 xserver.py xvfb --suite st -- --binary ../st --scenes keyboard --require-kitty --repeat 2
+python3 xserver.py xvfb --suite st -- --binary ../jt --scenes keyboard --require-kitty --repeat 2
 # Real Neovim and tmux, without user config; also needs util-linux script.
 # Set BENCH_NVIM to a specific Neovim binary if needed. Set BENCH_KITTEN to also test
 # decoding the base key and using a physical Ctrl+D shortcut with only a Russian layout.
-python3 xserver.py xvfb --suite st -- --binary ../st --scenes keyboard-apps --repeat 2
+python3 xserver.py xvfb --suite st -- --binary ../jt --scenes keyboard-apps --repeat 2
 # To compare two builds, repeat with the same server, settings and workload set:
 python3 st/report_st.py --compare baseline.jsonl candidate.jsonl
 ```

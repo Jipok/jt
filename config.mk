@@ -1,5 +1,5 @@
-# st version
-VERSION = 0.9.3
+# jt version
+VERSION = 1.0
 
 # Customize below to fit your system
 

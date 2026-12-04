@@ -152,7 +152,7 @@ static MouseShortcut mshortcuts[] = {
 #define MODKEY Mod1Mask
 #define TERMMOD (ControlMask|ShiftMask)
 
-static int ctrlcopy = 1; /* Ctrl+C copies; Ctrl+Shift+C sends Ctrl+C. */
+static int ctrlcopy = 1; /* Ctrl+C/V copy/paste; Ctrl+Shift+C/V go to the app. */
 
 static Shortcut shortcuts[] = {
 	/* mask                 keysym          function        argument */
@@ -168,7 +168,6 @@ static Shortcut shortcuts[] = {
 	{ ControlMask,          XK_minus,       zoom,           {.f = -1} },
 	{ ControlMask,          XK_KP_Subtract, zoom,           {.f = -1} },
 	{ ControlMask,          XK_0,           zoomreset,      {.f =  0} },
-	{ TERMMOD,              XK_V,           clippaste,      {.i =  0} },
 	{ TERMMOD,              XK_Y,           selpaste,       {.i =  0} },
 	{ ShiftMask,            XK_Insert,      selpaste,       {.i =  0} },
 	{ TERMMOD,              XK_Num_Lock,    numlock,        {.i =  0} },

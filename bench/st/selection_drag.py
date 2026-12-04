@@ -1,4 +1,4 @@
-"""Run under st -e on an isolated X server (xdotool and xclip required)."""
+"""Run under jt -e on an isolated X server (xdotool and xclip required)."""
 import os
 import re
 import select

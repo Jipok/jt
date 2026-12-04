@@ -1,9 +1,0 @@
-st fork
-=======
-An X11 terminal based on suckless st. This development tree includes the
-performance, scrollback/reflow and Kitty Keyboard foundation.
-
-Build from this directory with `make`; use `make check-vt` and
-`make check-reflow` for the model tests. See config.mk for build dependencies
-and installation paths, and config.def.h (or config.h in later revisions)
-for compile-time settings. PTY/X11 regression tools live in bench/st/.

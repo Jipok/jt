@@ -1,4 +1,4 @@
-"""On an isolated 24-bit Xvfb: st -g 20x3 -e python3 selection_colors.py.
+"""On an isolated 24-bit Xvfb: jt -g 20x3 -e python3 selection_colors.py.
 Uses xdotool and ImageMagick; compare cells from the very same frame.
 """
 import io

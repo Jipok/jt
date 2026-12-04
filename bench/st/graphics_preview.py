@@ -1,4 +1,4 @@
-"""Live PTY + window pixels: st -g 28x10 -e python3 bench/st/graphics_preview.py.
+"""Live PTY + window pixels: jt -g 28x10 -e python3 bench/st/graphics_preview.py.
 Run on a private 24-bit Xvfb with no Xresources; needs PIL, ImageMagick, xdotool.
 """
 import base64

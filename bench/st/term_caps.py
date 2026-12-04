@@ -1,4 +1,4 @@
-"""Run under st -e to verify the default terminal contract over the PTY."""
+"""Run under jt -e to verify the default terminal contract over the PTY."""
 import os
 import select
 import time

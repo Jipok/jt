@@ -972,7 +972,7 @@ resnumber(XrmDatabase db, const char *key, double fallback, double min, double m
 	char *end;
 	double v = strtod(s, &end);
 	if (end != s && !*end && BETWEEN(v, min, max) && (!integer || v == floor(v))) return v;
-	fprintf(stderr, "st: ignoring invalid %s: %s\n", key, s);
+	fprintf(stderr, "jt: ignoring invalid %s: %s\n", key, s);
 	return fallback;
 }
 
@@ -990,7 +990,7 @@ xresources(int initial)
 	if (rc == Success && type == XA_STRING && format == 8 && !rest)
 		db = XrmGetStringDatabase((char *)raw);
 	else if (rc != Success || type != None) {
-		fprintf(stderr, "st: cannot read RESOURCE_MANAGER\n");
+		fprintf(stderr, "jt: cannot read RESOURCE_MANAGER\n");
 		if (!initial) { XFree(raw); return; }
 	}
 	XFree(raw);
@@ -1027,7 +1027,7 @@ xresources(int initial)
 		} else if (!initial) continue;
 		Color c;
 		if (!xloadcolor(i, s, &c)) {
-			fprintf(stderr, "st: invalid color %s at index %d\n", s ? s : "(default)", i);
+			fprintf(stderr, "jt: invalid color %s at index %d\n", s ? s : "(default)", i);
 			if (!initial) continue;
 			if (!xloadcolor(i, NULL, &c)) die("cannot allocate default color %d\n", i);
 		}
@@ -2812,9 +2812,9 @@ hexkey(XKeyEvent *e, int action)
 
 /* Keep repeats and release on the route chosen at press, even if Shift goes up. */
 static int
-copykey(XKeyEvent *e, int action, int flags)
+clipboardkey(XKeyEvent *e, int action, int flags)
 {
-	enum { COPY = 1, INTERRUPT };
+	enum { COPY = 1, PASTE, SEND_C, SEND_V };
 	static uchar route[256];
 	unsigned k = e->keycode, mods = (e->state & 0xff) & ~(ignoremod | LockMask);
 	if (!k || k >= LEN(route)) return 0;
@@ -2823,19 +2823,24 @@ copykey(XKeyEvent *e, int action, int flags)
 		if (mods != TERMMOD && !(ctrlcopy && mods == ControlMask)) return 0;
 		KeySym sym = XkbKeycodeToKeysym(e->display, k, XkbGroupForCoreState(e->state), 0);
 		if (BETWEEN(sym, 0x100, 0xfcff) || sym >= 0x01000000) sym = keybase(e);
-		if (sym != XK_c) return 0;
-		route[k] = ctrlcopy && mods == TERMMOD ? INTERRUPT : COPY;
+		if (sym != XK_c && sym != XK_v) return 0;
+		route[k] = ctrlcopy && mods == TERMMOD ?
+		           (sym == XK_c ? SEND_C : SEND_V) : (sym == XK_c ? COPY : PASTE);
 	}
 	int bind = route[k];
 	if (action == KEY_RELEASE) route[k] = 0;
 	if (bind == COPY && action == KEY_PRESS) {
 		char *text = getsel();
 		if (text) xsetclipboard(text);
-	} else if (bind == INTERRUPT) {
+	} else if (bind == PASTE && action != KEY_RELEASE) {
+		clippaste(NULL);
+	} else if (bind == SEND_C || bind == SEND_V) {
+		KeySym sym = bind == SEND_C ? XK_c : XK_v;
+		char text = bind == SEND_C ? '\003' : '\026';
 		e->state &= ~ShiftMask;
-		if (!(flags && kittysend(e, action, XK_c, "\003", 1, flags)) && action != KEY_RELEASE) {
+		if (!(flags && kittysend(e, action, sym, &text, 1, flags)) && action != KEY_RELEASE) {
 			thistorybottom();
-			ttywrite("\003", 1, 1);
+			ttywrite(&text, 1, 1);
 		}
 	}
 	return bind != 0;
@@ -2851,7 +2856,7 @@ kpress(XKeyEvent *e, int action)
 	Status status;
 	Shortcut *bp;
 
-	if (IS_SET(MODE_KBDLOCK) || copykey(e, action, flags))
+	if (IS_SET(MODE_KBDLOCK) || clipboardkey(e, action, flags))
 		return;
 	if (action == KEY_RELEASE) {
 		if (flags & KEY_EVENTS)
@@ -3247,7 +3252,7 @@ run:
 		opt_cmd = argv;
 
 	if (!opt_title)
-		opt_title = opt_cmd ? opt_cmd[0] : "st";
+		opt_title = opt_cmd ? opt_cmd[0] : "jt";
 
 	setlocale(LC_CTYPE, "");
 	XSetLocaleModifiers("");

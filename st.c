@@ -847,19 +847,19 @@ newterm(const Arg *unused)
 	snprintf(path, sizeof path, "/proc/%ld/cwd", (long)pid);
 	int dir = open(path, O_DIRECTORY|O_PATH|O_CLOEXEC);
 	if (dir < 0) {
-		perror("st: opening terminal working directory");
+		perror("jt: opening terminal working directory");
 		return;
 	}
 	switch (fork()) {
 	case -1:
-		perror("st: forking terminal");
+		perror("jt: forking terminal");
 		break;
 	case 0:
 		close(cmdfd);
 		if (iofd > 2) close(iofd);
 		if (setsid() >= 0 && fchdir(dir) == 0)
-			execl("/proc/self/exe", "st", (char *)NULL);
-		perror("st: starting terminal");
+			execl("/proc/self/exe", "jt", (char *)NULL);
+		perror("jt: starting terminal");
 		_exit(1);
 	}
 	close(dir);
@@ -871,14 +871,14 @@ turlopen(const char *uri, int xfd)
 {
 	switch (fork()) {
 	case -1:
-		perror("st: forking xdg-open");
+		perror("jt: forking xdg-open");
 		break;
 	case 0:
 		close(xfd);
 		close(cmdfd);
 		if (iofd > 2) close(iofd);
 		if (setsid() >= 0) execlp("xdg-open", "xdg-open", uri, (char *)NULL);
-		perror("st: starting xdg-open");
+		perror("jt: starting xdg-open");
 		_exit(1);
 	}
 }

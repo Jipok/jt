@@ -1,4 +1,4 @@
-# st - simple terminal
+# jt - X11 terminal based on st
 # See LICENSE file for copyright and license details.
 .POSIX:
 
@@ -7,7 +7,7 @@ include config.mk
 SRC = st.c x.c monitor.c reflow.c keyboard.c dnd.c graphics.c
 OBJ = $(SRC:.c=.o)
 
-all: st
+all: jt
 
 .c.o:
 	$(CC) $(STCFLAGS) -c $<
@@ -43,36 +43,36 @@ bench/build/st-flush-trace: $(OBJ) bench/st/flush_trace.c
 	$(CC) $(STCFLAGS) -o $@ $(OBJ) bench/st/flush_trace.c \
 		-Wl,--wrap=read,--wrap=XFlush $(STLDFLAGS)
 
-st: $(OBJ)
+jt: $(OBJ)
 	$(CC) -o $@ $(OBJ) $(STLDFLAGS)
 
 clean:
-	rm -f st $(OBJ) st-$(VERSION).tar.gz
+	rm -f jt $(OBJ) jt-$(VERSION).tar.gz
 
 dist: clean
-	mkdir -p st-$(VERSION)
-	cp -R FAQ LEGACY TODO LICENSE Makefile README config.mk\
-		config.h themes st.desktop st.1 arg.h st.h win.h monitor.h reflow.h keyboard.h dnd.h graphics.h $(SRC)\
-		st-$(VERSION)
-	tar -cf - st-$(VERSION) | gzip > st-$(VERSION).tar.gz
-	rm -rf st-$(VERSION)
+	mkdir -p jt-$(VERSION)
+	cp -R FAQ LEGACY TODO LICENSE Makefile README.md UPSTREAM.md config.mk\
+		config.h themes jt.desktop jt.1 arg.h st.h win.h monitor.h reflow.h keyboard.h dnd.h graphics.h $(SRC)\
+		jt-$(VERSION)
+	tar -cf - jt-$(VERSION) | gzip > jt-$(VERSION).tar.gz
+	rm -rf jt-$(VERSION)
 
-install: st
+install: jt
 	mkdir -p $(DESTDIR)$(PREFIX)/bin
-	cp -f st $(DESTDIR)$(PREFIX)/bin
-	chmod 755 $(DESTDIR)$(PREFIX)/bin/st
+	cp -f jt $(DESTDIR)$(PREFIX)/bin
+	chmod 755 $(DESTDIR)$(PREFIX)/bin/jt
 	mkdir -p $(DESTDIR)$(PREFIX)/share/applications
-	cp st.desktop $(DESTDIR)$(PREFIX)/share/applications/
-	mkdir -p $(DESTDIR)$(PREFIX)/share/st/themes
-	cp themes/*.Xresources $(DESTDIR)$(PREFIX)/share/st/themes/
+	cp jt.desktop $(DESTDIR)$(PREFIX)/share/applications/
+	mkdir -p $(DESTDIR)$(PREFIX)/share/jt/themes
+	cp themes/*.Xresources $(DESTDIR)$(PREFIX)/share/jt/themes/
 	mkdir -p $(DESTDIR)$(MANPREFIX)/man1
-	sed "s/VERSION/$(VERSION)/g" < st.1 > $(DESTDIR)$(MANPREFIX)/man1/st.1
-	chmod 644 $(DESTDIR)$(MANPREFIX)/man1/st.1
+	sed "s/VERSION/$(VERSION)/g" < jt.1 > $(DESTDIR)$(MANPREFIX)/man1/jt.1
+	chmod 644 $(DESTDIR)$(MANPREFIX)/man1/jt.1
 
 uninstall:
-	rm -f $(DESTDIR)$(PREFIX)/share/applications/st.desktop
-	rm -f $(DESTDIR)$(PREFIX)/share/st/themes/light.Xresources $(DESTDIR)$(PREFIX)/share/st/themes/dark.Xresources
-	rm -f $(DESTDIR)$(PREFIX)/bin/st
-	rm -f $(DESTDIR)$(MANPREFIX)/man1/st.1
+	rm -f $(DESTDIR)$(PREFIX)/share/applications/jt.desktop
+	rm -f $(DESTDIR)$(PREFIX)/share/jt/themes/light.Xresources $(DESTDIR)$(PREFIX)/share/jt/themes/dark.Xresources
+	rm -f $(DESTDIR)$(PREFIX)/bin/jt
+	rm -f $(DESTDIR)$(MANPREFIX)/man1/jt.1
 
 .PHONY: all clean dist install uninstall

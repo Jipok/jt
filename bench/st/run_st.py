@@ -20,7 +20,6 @@ import sys
 import time
 
 HERE=Path(__file__).resolve().parent
-sys.path.insert(0,str(HERE.parent))
 from metrics import cpu, gpu, pss_kib
 
 SCENES=('idle','idle-hidden','input','input-scroll','input-stream','chat-region','chat-diff','chat-full','llm-stream','bars-60','bars-120','cell-60','cell-120','resize-step','resize-subcell','resize-drag','startup')

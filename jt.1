@@ -1,8 +1,8 @@
-.TH ST 1 st\-VERSION
+.TH JT 1 jt\-VERSION
 .SH NAME
-st \- simple terminal
+jt \- X11 terminal based on st
 .SH SYNOPSIS
-.B st
+.B jt
 .RB [ \-aiv ]
 .RB [ \-c
 .IR class ]
@@ -24,8 +24,8 @@ st \- simple terminal
 .IR command
 .RI [ arguments ...]]
 .SH DESCRIPTION
-.B st
-is a simple terminal emulator.
+.B jt
+is an X11 terminal emulator based on suckless st.
 .SH OPTIONS
 .TP
 .B \-a
@@ -37,7 +37,7 @@ defines the window class (default st-256color).
 .BI \-f " font"
 defines the
 .I font
-to use when st is run.
+to use when jt is run.
 .TP
 .BI \-g " geometry"
 defines the X11 geometry string.
@@ -54,24 +54,24 @@ defines the window instance name (default st-256color).
 .BI \-o " iofile"
 writes all the I/O to
 .I iofile.
-This feature is useful when recording st sessions. A value of "-" means
+This feature is useful when recording jt sessions. A value of "-" means
 standard output.
 .TP
 .BI \-T " title"
-defines the window title (default 'st').
+defines the window title (default 'jt').
 .TP
 .BI \-t " title"
-defines the window title (default 'st').
+defines the window title (default 'jt').
 .TP
 .BI \-w " windowid"
-embeds st within the window identified by
+embeds jt within the window identified by
 .I windowid
 .TP
 .B \-v
 prints version information to stderr, then exits.
 .TP
 .BI \-e " command " [ " arguments " "... ]"
-st executes
+jt executes
 .I command
 instead of the shell.  If this is used it
 .B must be the last option
@@ -83,7 +83,7 @@ even without it.
 Run an external serial client in its own terminal window:
 .PP
 .EX
-st \-e picocom \-b 115200 /dev/ttyUSB0
+jt \-e picocom \-b 115200 /dev/ttyUSB0
 .EE
 .SH SHORTCUTS
 .TP
@@ -93,7 +93,7 @@ its local shell (or the command launched with \-e). The new window starts a
 fresh shell; it does not repeat the command or inherit an SSH session. Linux only.
 .TP
 .B Ctrl-Print Screen
-Toggle if st should print to the
+Toggle if jt should print to the
 .I iofile.
 .TP
 .B Shift-Print Screen
@@ -128,10 +128,13 @@ Copy the current selection to the clipboard. With no selection, do nothing.
 Send Ctrl-c to the foreground program. In a normal shell this interrupts the
 running command; a raw-mode application handles the key itself.
 Set st.ctrlCopy to 0 in X resources before opening a window to restore
-Ctrl-c for the application and Ctrl-Shift-c for copying.
+Ctrl-c/v for the application and Ctrl-Shift-c/v for copying and pasting.
+.TP
+.B Ctrl-v
+Paste from the clipboard selection.
 .TP
 .B Ctrl-Shift-v
-Paste from the clipboard selection.
+Send Ctrl-v to the foreground program.
 .SH LINKS
 Hold Ctrl over an ASCII http:// or https:// URL to show a hand pointer.
 Press the left mouse button with Ctrl to open the URL immediately using
@@ -162,7 +165,7 @@ Redraw cap in Hz (1 to 1000), or 0 to follow the current RandR output.
 Without a usable mode, automatic mode uses 60 Hz. This is not vsync.
 .SH CUSTOMIZATION
 The active output's RandR DPI property (as provided by XLibre) takes priority
-for font scaling. Without it, st follows the global screen DPI, including live
+for font scaling. Without it, jt follows the global screen DPI, including live
 changes via xrandr \-\-dpi. For point-sized fonts, an explicit Xft.dpi takes
 priority over screen DPI. Pixel sizes are relative to 96 DPI. For example,
 .B xrandr \-\-output eDP-1 \-\-set DPI 192
@@ -181,7 +184,7 @@ Palette keys st.color0 through st.color15, st.foreground,
 st.background and st.cursorColor also update in running windows when xrdb
 changes RESOURCE_MANAGER. An OSC color override lasts until the application
 resets it; the reset restores the current theme. Packaged examples are in
-PREFIX/share/st/themes. Load one with xrdb \-merge; no restart is needed.
+PREFIX/share/jt/themes. Load one with xrdb \-merge; no restart is needed.
 Other defaults and key bindings can be customized in config.h at build time.
 .SH AUTHORS
 See the LICENSE file for the authors.

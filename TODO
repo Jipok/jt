@@ -1,31 +1,9 @@
-vt emulation
+Planned work
 ------------
 
-* double-height support
 * OSC 8 hyperlinks: start with HTTP(S) labels, using the existing Ctrl+click
   (Ctrl+Shift+click when an application captures the mouse). Preserve targets
   through scrollback and reflow; overwritten labels must not open stale targets.
 
-code & interface
-----------------
-
-* add a simple way to do multiplexing
-
-drawing
--------
-* add diacritics support to xdraws()
-	* switch to a suckless font drawing library
-* make the font cache simpler
-* add better support for brightening of the upper colors
-
-bugs
-----
-
-* fix shift up/down (shift selection in emacs)
-* remove DEC test sequence when appropriate
-
-misc
-----
-
-    $ grep -nE 'XXX|TODO' st.c
-
+This is not a list of release blockers. Multiplexing belongs in an external
+program such as tmux, not in jt.

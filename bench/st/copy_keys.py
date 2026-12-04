@@ -1,4 +1,4 @@
-"""Run inside st -e on a private Xvfb; argument: swapped or classic."""
+"""Run inside jt -e on a private Xvfb; argument: swapped or classic."""
 import os
 import re
 import select
@@ -38,6 +38,9 @@ def chord(shift, key='c', hold=False):
 
 swap = sys.argv[1] == 'swapped'
 w = os.environ['WINDOWID']
+# The PTY starts before font lookup and before the window is mapped.
+sp.run(['xdotool', 'search', '--sync', '--onlyvisible', '--pid', str(os.getppid())],
+       stdout=sp.DEVNULL, timeout=5, check=True)
 keys('windowfocus', w)
 load_layout('us')
 sp.run(['xclip', '-i', '-selection', 'clipboard'], input=b'foreign', stdout=sp.DEVNULL,
@@ -68,6 +71,13 @@ chord(not swap); assert not signals
 chord(swap); time.sleep(.1); assert signals == [signal.SIGINT], signals
 tty.setraw(0)
 
+# CLIPBOARD paste, literal Ctrl+V and bracketed paste follow the same swap.
+chord(not swap, 'v'); assert readpty() == b'NEW'
+chord(swap, 'v'); assert readpty() == b'\x16'
+os.write(1, b'\x1b[?2004h')
+chord(not swap, 'v'); assert readpty() == b'\x1b[200~NEW\x1b[201~'
+os.write(1, b'\x1b[?2004l')
+
 # Disambiguation + event types. Set the interval so repeats are deterministic.
 sp.run(['xset', 'r', 'rate', '250', '15'], check=True)
 os.write(1, b'\x1b[=3u')
@@ -77,16 +87,24 @@ for layout, key, code in [('us', 'c', 99), ('ru', 'Cyrillic_es', 1089), ('us(dvo
     chord(swap, key, hold=True)
     got = readpty(); prefix = rb'\x1b\[' + str(code).encode() + rb';5'
     assert re.fullmatch(prefix+b'u(?:'+prefix+b':2u)+'+prefix+b':3u', got), (layout, got)
+for layout, key, code in [('us', 'v', 118), ('ru', 'Cyrillic_em', 1084), ('us(dvorak)', 'v', 118)]:
+    load_layout(layout)
+    chord(not swap, key); assert readpty() == b'NEW', layout
+    chord(swap, key, hold=True)
+    got = readpty(); prefix = rb'\x1b\[' + str(code).encode() + rb';5'
+    assert re.fullmatch(prefix+b'u(?:'+prefix+b':2u)+'+prefix+b':3u', got), (layout, got)
 load_layout('us')
 os.write(1, b'\x1b[=31u')
 # All-keys mode also reports modifiers. Compare copy with the modifiers alone.
-for copy in (True, False):
-    shift = not swap if copy else swap
-    down = ['keydown', 'Control_L'] + (['keydown', 'Shift_L'] if shift else [])
-    up = (['keyup', 'Shift_L'] if shift else []) + ['keyup', 'Control_L']
-    keys(*down); before = readpty(); keys(*up); after = readpty()
-    keys(*down, 'keydown', 'c', 'keyup', 'c', *up)
-    expected = b'' if copy else b'\x1b[99;5u\x1b[99;5:3u'
-    got = readpty(); assert got == before + expected + after, got
+for key, local_result, app_result in [('c', b'', b'\x1b[99;5u\x1b[99;5:3u'),
+                                      ('v', b'NEW', b'\x1b[118;5u\x1b[118;5:3u')]:
+    for local in (True, False):
+        shift = not swap if local else swap
+        down = ['keydown', 'Control_L'] + (['keydown', 'Shift_L'] if shift else [])
+        up = (['keyup', 'Shift_L'] if shift else []) + ['keyup', 'Control_L']
+        keys(*down); before = readpty(); keys(*up); after = readpty()
+        keys(*down, 'keydown', key, 'keyup', key, *up)
+        expected = local_result if local else app_result
+        got = readpty(); assert got == before + expected + after, got
 os.write(1, b'\x1b[=0u')
 print('PASS', sys.argv[1], file=sys.stderr)

@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=st
+Name=jt
 GenericName=Terminal Emulator
-Exec=st
+Exec=jt
 Icon=utilities-terminal
 Terminal=false
 Categories=System;TerminalEmulator;

@@ -1,4 +1,4 @@
-## Why does st not handle utmp entries?
+## Why does jt not handle utmp entries?
 
 Use the excellent tool of [utmp](https://git.suckless.org/utmp/) for this task.
 
@@ -10,19 +10,34 @@ system xterm-256color entry; on a minimal host it may be necessary to install
 the distribution's standard terminal database.
 
 
-## How do I scroll back up?
+## How do I scroll back?
 
-* Using a terminal multiplexer.
-	* `st -e tmux` using C-b [
-	* `st -e screen` using C-a ESC
-* Using the excellent tool of [scroll](https://git.suckless.org/scroll/).
-* Using the scrollback [patch](https://st.suckless.org/patches/scrollback/).
+On the main screen, use the mouse wheel or Shift+PageUp/Shift+PageDown.
+History and reflow are built in; no patch or multiplexer is required.
+The default limit is 2000 rows. Set `St.historyrows` in Xresources before
+opening a window to change it; 0 disables history.
+
+When an application captures the mouse, hold Shift to use terminal scrollback.
+The alternate screen has no saved history. Applications such as tmux provide
+their own history there; for tmux, enter copy mode with its prefix followed by `[`.
 
 
-## I would like to have utmp and/or scroll functionality by default
+## How do I configure jt?
 
-You can add the absolute path of both programs in your config.h file. You only
-have to modify the value of utmp and scroll variables.
+Use Xresources for the exposed settings, such as `St.font`, `St.historyrows`,
+`St.ctrlCopy` and palette colors. See `jt(1)` and README.md for which settings
+apply to new windows and which can change live. The resource names remain
+`st`/`St`, and the default WM_CLASS is `st-256color`, for existing X11 setups.
+`config.h` contains build-time defaults, not a second generated configuration.
+
+## Why does Ctrl+C copy instead of interrupting the program?
+
+This is the default binding in jt. Ctrl+V pastes from CLIPBOARD, and
+Ctrl+Shift+C/V send the application's Ctrl+C/V.
+To restore traditional bindings (Ctrl+C/V for the application and
+Ctrl+Shift+C/V for copy/paste), put `St.ctrlCopy: 0` in your Xresources,
+load it with `xrdb -merge`, and open a new window. With the default bindings,
+Ctrl+C without a selection does nothing; it does not erase the clipboard.
 
 
 ## Which escape sequences do navigation keys send?
@@ -33,158 +48,40 @@ Modified navigation and function keys use xterm's modifier parameter.
 Applications can use smkx/rmkx to enter/leave application keypad and cursor modes.
 
 
-## I cannot compile st in OpenBSD
+## What do Backspace and Delete send?
 
-OpenBSD lacks librt, despite it being mandatory in POSIX
-<http://pubs.opengroup.org/onlinepubs/9699919799/utilities/c99.html#tag_20_11_13>.
-If you want to compile st for OpenBSD you have to remove -lrt from config.mk, and
-st will compile without any loss of functionality, because all the functions are
-included in libc on this platform.
-
-
-## The Backspace Case
-
-St is emulating the Linux way of handling backspace being delete and delete being
-backspace.
-
-This is an issue that was discussed in suckless mailing list
-<https://lists.suckless.org/dev/1404/20697.html>. Here is why some old grumpy
-terminal users wants its backspace to be how he feels it:
-
-	Well, I am going to comment why I want to change the behaviour
-	of this key. When ASCII was defined in 1968, communication
-	with computers was done using punched cards, or hardcopy
-	terminals (basically a typewriter machine connected with the
-	computer using a serial port).  ASCII defines DELETE as 7F,
-	because, in punched-card terms, it means all the holes of the
-	card punched; it is thus a kind of 'physical delete'. In the
-	same way, the BACKSPACE key was a non-destructive backspace,
-	as on a typewriter.  So, if you wanted to delete a character,
-	you had to BACKSPACE and then DELETE.  Another use of BACKSPACE
-	was to type accented characters, for example 'a BACKSPACE `'.
-	The VT100 had no BACKSPACE key; it was generated using the
-	CONTROL key as another control character (CONTROL key sets to
-	0 b7 b6 b5, so it converts H (code 0x48) into BACKSPACE (code
-	0x08)), but it had a DELETE key in a similar position where
-	the BACKSPACE key is located today on common PC keyboards.
-	All the terminal emulators emulated the difference between
-	these keys correctly: the backspace key generated a BACKSPACE
-	(^H) and delete key generated a DELETE (^?).
-
-	But a problem arose when Linus Torvalds wrote Linux. Unlike
-	earlier terminals, the Linux virtual terminal (the terminal
-	emulator integrated in the kernel) returned a DELETE when
-	backspace was pressed, due to the VT100 having a DELETE key in
-	the same position.  This created a lot of problems (see [1]
-	and [2]). Since Linux has become the king, a lot of terminal
-	emulators today generate a DELETE when the backspace key is
-	pressed in order to avoid problems with Linux. The result is
-	that the only way of generating a BACKSPACE on these systems
-	is by using CONTROL + H. (I also think that emacs had an
-	important point here because the CONTROL + H prefix is used
-	in emacs in some commands (help commands).)
-
-	From point of view of the kernel, you can change the key
-	for deleting a previous character with stty erase. When you
-	connect a real terminal into a machine you describe the type
-	of terminal, so getty configures the correct value of stty
-	erase for this terminal. In the case of terminal emulators,
-	however, you don't have any getty that can set the correct
-	value of stty erase, so you always get the default value.
-	For this reason, it is necessary to add 'stty erase ^H' to your
-	profile if you have changed the value of the backspace key.
-	Of course, another solution is for st itself to modify the
-	value of stty erase.  I usually have the inverse problem:
-	when I connect to non-Unix machines, I have to press CONTROL +
-	h to get a BACKSPACE. The inverse problem occurs when a user
-	connects to my Unix machines from a different system with a
-	correct backspace key.
-
-	[1] http://www.ibb.net/~anne/keyboard.html
-	[2] http://www.tldp.org/HOWTO/Keyboard-and-Console-HOWTO-5.html
+Without Kitty Keyboard enabled by the application, Backspace sends DEL
+(byte 127), Ctrl+Backspace sends BS (byte 8), and Delete sends CSI 3~.
+Ctrl+H and Ctrl+Backspace are indistinguishable in that legacy mode.
+Applications can negotiate Kitty Keyboard for richer key reporting.
 
 
-## But I really want the old grumpy behaviour of my terminal
+## Why do images not appear automatically in some applications?
 
-Apply [1].
+jt implements a documented subset of Kitty Graphics: static PNG via the PTY,
+image IDs, classic placements, cropping and deletion. It does not implement
+Sixel, Unicode placeholders, file/shared-memory uploads, raw RGB or animation.
+See README.md for the supported commands and limits. A client can probe PNG
+with `a=q,t=d,f=100,i=<nonzero ID>` and a tiny valid PNG. The query neither
+shows nor stores the image. Feature-only queries with the `e` key are not
+implemented.
 
-[1] https://st.suckless.org/patches/delkey
+Pi 1.1.0 selects graphics from terminal environment names rather than probing
+this capability. `PI_IMAGE_PROTOCOL=kitty pi` enabled two PNG previews and
+scrolling in the tested version. Keep `TERM=xterm-256color`; claiming to be
+Kitty or Ghostty would advertise unrelated features jt does not provide.
 
+## Does jt support the w3m image hack?
 
-## Why do images not work in st using the w3m image hack?
-
-w3mimg uses a hack that draws an image on top of the terminal emulator Drawable
-window. The hack relies on the terminal to use a single buffer to draw its
-contents directly.
-
-st uses double-buffered drawing so the image is quickly replaced and may show a
-short flicker effect.
-
-Below is a patch example to change st double-buffering to a single Drawable
-buffer.
-
-diff --git a/x.c b/x.c
---- a/x.c
-+++ b/x.c
-@@ -732,10 +732,6 @@ xresize(int col, int row)
- 	win.tw = col * win.cw;
- 	win.th = row * win.ch;
- 
--	XFreePixmap(xw.dpy, xw.buf);
--	xw.buf = XCreatePixmap(xw.dpy, xw.win, win.w, win.h,
--			DefaultDepth(xw.dpy, xw.scr));
--	XftDrawChange(xw.draw, xw.buf);
- 	xclear(0, 0, win.w, win.h);
- 
- 	/* resize to new width */
-@@ -1148,8 +1144,7 @@ xinit(int cols, int rows)
- 	gcvalues.graphics_exposures = False;
- 	dc.gc = XCreateGC(xw.dpy, parent, GCGraphicsExposures,
- 			&gcvalues);
--	xw.buf = XCreatePixmap(xw.dpy, xw.win, win.w, win.h,
--			DefaultDepth(xw.dpy, xw.scr));
-+	xw.buf = xw.win;
- 	XSetForeground(xw.dpy, dc.gc, dc.col[defaultbg].pixel);
- 	XFillRectangle(xw.dpy, xw.buf, dc.gc, 0, 0, win.w, win.h);
- 
-@@ -1632,8 +1627,6 @@ xdrawline(Line line, int x1, int y1, int x2)
- void
- xfinishdraw(void)
- {
--	XCopyArea(xw.dpy, xw.buf, xw.win, dc.gc, 0, 0, win.w,
--			win.h, 0, 0);
- 	XSetForeground(xw.dpy, dc.gc,
- 			dc.col[IS_SET(MODE_REVERSE)?
- 				defaultfg : defaultbg].pixel);
+Not as a supported graphics path. That hack draws directly onto the X window;
+jt's buffered redraw can overwrite it. Do not remove buffering to work around
+this. Use a client that supports jt's PNG subset or an external image viewer.
 
 
-## BadLength X error in Xft when trying to render emoji
+## What if Xft reports BadLength when drawing a color emoji?
 
-Xft makes st crash when rendering color emojis with the following error:
-
-"X Error of failed request:  BadLength (poly request too large or internal Xlib length error)"
-  Major opcode of failed request:  139 (RENDER)
-  Minor opcode of failed request:  20 (RenderAddGlyphs)
-  Serial number of failed request: 1595
-  Current serial number in output stream:  1818"
-
-This is a known bug in Xft (not st) which happens on some platforms and
-combination of particular fonts and fontconfig settings.
-
-See also:
-https://gitlab.freedesktop.org/xorg/lib/libxft/issues/6
-https://bugs.freedesktop.org/show_bug.cgi?id=107534
-https://bugzilla.redhat.com/show_bug.cgi?id=1498269
-
-The solution is to remove color emoji fonts or disable this in the fontconfig
-XML configuration.  As an ugly workaround (which may work only on newer
-fontconfig versions (FC_COLOR)), the following code can be used to mask color
-fonts:
-
-	FcPatternAddBool(fcpattern, FC_COLOR, FcFalse);
-
-Please don't bother reporting this bug to st, but notify the upstream Xft
-developers about fixing this bug.
-
-As of 2022-09-05 this now seems to be finally fixed in libXft 2.3.5:
-https://gitlab.freedesktop.org/xorg/lib/libxft/-/blob/libXft-2.3.5/NEWS
+Older Xft versions had a color-emoji rendering bug. Check that the installed
+Xft includes the fix released in 2.3.5 before disabling fonts or patching jt.
+See the [Xft 2.3.5 release notes](https://gitlab.freedesktop.org/xorg/lib/libxft/-/blob/libXft-2.3.5/NEWS).
+If it still occurs, report the Xft version, font, Fontconfig rules and a small
+reproducer; do not assume every emoji problem has the same cause.
