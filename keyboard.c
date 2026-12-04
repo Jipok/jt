@@ -197,6 +197,8 @@ kittykey(XKeyEvent *ev, int action, KeySym sym, const char *text, int len,
          int flags, char *out, size_t size)
 {
 	if (!(flags & (KEY_DISAMBIGUATE|KEY_EVENTS|KEY_ALL))) return 0;
+	int need = kittybufsize(len);
+	if (!need || size < (size_t)need) return 0;
 	Display *d = ev->display;
 	unsigned k = ev->keycode, consumed;
 	int physical = k && k < LEN(held);
@@ -237,6 +239,8 @@ kittykey(XKeyEvent *ev, int action, KeySym sym, const char *text, int len,
 	} else {
 		s |= momentary;
 	}
+	/* Kitty bits 0..5 are Shift, Alt, Ctrl, Super, Hyper and Meta. */
+	enum { MOD_NONLOCK = 0x3f, MOD_NONLOCK_NOSHIFT = MOD_NONLOCK & ~1 };
 	unsigned mods = (!!(s&ShiftMask)) | ((!!(s&keymap.alt))<<1) |
 	                ((!!(s&ControlMask))<<2) | ((!!(s&keymap.super))<<3) |
 	                ((!!(s&keymap.hyper))<<4) | ((!!(s&keymap.meta))<<5) |
@@ -254,15 +258,15 @@ kittykey(XKeyEvent *ev, int action, KeySym sym, const char *text, int len,
 	unsigned code = functionkey(sym, &end);
 	if (!(flags & KEY_ALL)) {
 		/* NumLock digits and keypad operators can produce ordinary XIM text. */
-		if (IsKeypadKey(sym) && len && (uchar)text[0] >= ' ' && text[0] != '\177' && !(mods & 62)) {
+		if (IsKeypadKey(sym) && len && (uchar)text[0] >= ' ' && text[0] != '\177' && !(mods & MOD_NONLOCK_NOSHIFT)) {
 			memcpy(out, text, len);
 			return len;
 		}
 		if (code >= 57441 || BETWEEN(code,57358,57360)) return 0;
 		if (sym == XK_Return || sym == XK_Tab || sym == XK_ISO_Left_Tab || sym == XK_BackSpace) {
-			if (!((flags & KEY_DISAMBIGUATE) && (mods & 63)) || action == KEY_RELEASE) return 0;
+			if (!((flags & KEY_DISAMBIGUATE) && (mods & MOD_NONLOCK)) || action == KEY_RELEASE) return 0;
 		}
-		if (!code && action != KEY_RELEASE && (!(flags & KEY_DISAMBIGUATE) || !(mods & 62))) return 0;
+		if (!code && action != KEY_RELEASE && (!(flags & KEY_DISAMBIGUATE) || !(mods & MOD_NONLOCK_NOSHIFT))) return 0;
 	}
 	if (!code) {
 		KeySym plain = XkbKeycodeToKeysym(d,k,group,0);

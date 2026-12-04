@@ -37,6 +37,7 @@ def run(sock,scene,hz,seconds,cols,rows):
     if cell:put(HOME+BLUE)
     if scene in ('chat-region','input-scroll'):put(f'\x1b[2;{rows-1}r'.encode())
     if scene=='idle':put(ESC+b'?25h'+HOME+b'$ ')
+    if scene=='cyrillic-digit':put(at(2)+('\u0441\u0442\u0430\u0442\u0443\u0441 ' * cols)[:cols-2].encode()+b'0')
     if keys:put(HOME+BLUE)
     time.sleep(.12);sock.send(b'armed'); assert sock.recv(4)==b'go'
     start=time.monotonic();end=start+seconds; tick=start; n=0; writes=0; total=0;keycount=0
@@ -55,6 +56,7 @@ def run(sock,scene,hz,seconds,cols,rows):
         row=('░'*8+'▒'*8+'▓'*8+'░▒▓'*2+'▒▓')*2
         table=b''.join(at(2+i,2)+row.encode() for i in range(9))
     def frame(t):
+        if scene=='cyrillic-digit':return at(2,cols-1)+str(t%10).encode()
         if scene in ('frame-grid','double-grid','round-frames','shade-grid'):return ESC+(b'32m' if t%2 else b'33m')+table+RESET
         if scene=='braille-wave':
             # 64 columns of moving Braille bars, with blank cells above each bar.

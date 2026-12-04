@@ -232,7 +232,7 @@ static struct {
 	Line cells;
 	unsigned char *safe, *changed, *braille;
 	int cols, rows, bulk;
-	unsigned char ink[128]; /* measured reach + 1; 0 means unknown */
+	unsigned char ink[126 - 32 + 1]; /* printable ASCII: measured reach + 1 */
 } paint;
 
 static void
@@ -1979,10 +1979,8 @@ cellink(Glyph g)
 {
 	if (g.mode & (ATTR_BOLD|ATTR_ITALIC|ATTR_WIDE|ATTR_WDUMMY|ATTR_BLINK)) return FULL_ROW;
 	if (iscellshape(g.u)) return 0; /* rectangles never overhang their cell */
-	int i;
-	if (BETWEEN(g.u, 32, 126)) i = g.u - 32;
-	else if (BETWEEN(g.u, 0x2580, 0x259f)) i = 96 + g.u - 0x2580;
-	else return FULL_ROW;
+	if (!BETWEEN(g.u, 32, 126)) return FULL_ROW;
+	int i = g.u - 32;
 	if (!paint.ink[i]) {
 		FT_UInt idx = XftCharIndex(xw.dpy, dc.font.match, g.u);
 		int reach = FULL_ROW;
@@ -2227,7 +2225,8 @@ static int
 kittysend(XKeyEvent *e, int action, KeySym sym, const char *text, int len, int flags)
 {
 	char buf[64 + 8 * 64];
-	size_t size = 64 + 8 * (size_t)len;
+	size_t size = kittybufsize(len);
+	if (!size) return 0;
 	char *seq = size <= sizeof buf ? buf : xmalloc(size);
 	int n = kittykey(e, action, sym, text, len, flags, seq, size);
 	if (n > 0) {

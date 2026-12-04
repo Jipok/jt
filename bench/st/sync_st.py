@@ -78,6 +78,8 @@ def check(lib, sock):
     compare_full(at(3,1)+b'x'*80+at(4,3)+b'italics: '+ESC+b'3mfff'+ESC+b'0m')
     compare_full(at(3,5)+b'A'+at(3,42)+ESC+b'4;42m B '+ESC+b'0m'+at(4,13)+'界'.encode())
     compare_full(at(3,4)+ESC+b'2P'+at(4,1)+ESC+b'2K'+b'plain again')
+    compare_full(at(4,1)+('│ \u0441\u0447\u0451\u0442: 9 │ \u0414\u0434 \u0407\u0457 ' * 4).encode())
+    compare_full(at(4,9)+b'0'+at(4,13)+' \u042b'.encode()+at(4,16)+b'  ')
     # Adjacent blocks can have ink wider than one cell at fractional sizes.
     blocks=(' ▃▅██▆▁ '*7).encode()
     compare_full(at(5,1)+blocks+at(6,1)+blocks)

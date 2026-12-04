@@ -1,4 +1,14 @@
 /* Include after Xlib.h. */
+#include <limits.h>
+
+/* Header and terminator, plus a separator and up to seven digits per scalar.
+ * len counts input bytes, so it also bounds the number of scalars. */
+static inline int
+kittybufsize(int len)
+{
+	return len >= 0 && len <= (INT_MAX - 64) / 8 ? 64 + 8 * len : 0;
+}
+
 enum { KEY_PRESS = 1, KEY_REPEAT, KEY_RELEASE };
 
 void kittyinit(Display *);

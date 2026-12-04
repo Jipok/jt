@@ -1,5 +1,7 @@
 /* Exercise the parser and screen without publishing a test-only production API. */
 #include <locale.h>
+#include <X11/Xlib.h>
+#include "../../keyboard.h"
 #include "../../st.c"
 
 static const char *scenario;
@@ -37,6 +39,26 @@ copied(int x, int y, const char *expected)
 	CHECK(s && !strcmp(s, expected));
 	free(s);
 	selclear();
+}
+
+static void
+key_buffer(void)
+{
+	/* An XIM commit without a physical key needs no X server. */
+	XKeyEvent e = {0};
+	const char text[] = "é\320\271", want[] = "\033[0;1;233:1081u";
+	char out[128], untouched[128];
+	memset(out, '!', sizeof out);
+	memcpy(untouched, out, sizeof out);
+	CHECK(!kittykey(&e, KEY_PRESS, NoSymbol, text, sizeof text-1, KEY_ALL|KEY_TEXT, out, 4));
+	CHECK(!memcmp(out, untouched, sizeof out));
+	int need = kittybufsize(sizeof text-1);
+	CHECK(need > 4 && (size_t)need <= sizeof out);
+	CHECK(!kittybufsize(-1) && !kittybufsize(INT_MAX));
+	CHECK(!kittykey(&e, KEY_PRESS, NoSymbol, text, sizeof text-1, KEY_ALL|KEY_TEXT, out, need-1));
+	CHECK(!memcmp(out, untouched, sizeof out));
+	CHECK(kittykey(&e, KEY_PRESS, NoSymbol, text, sizeof text-1, KEY_ALL|KEY_TEXT, out, need) == sizeof want-1);
+	CHECK(!memcmp(out, want, sizeof want-1));
 }
 
 static void
@@ -206,6 +228,26 @@ reflow_spans(void)
 	}
 }
 
+/* A hard history row can keep its allocation across narrower viewports. */
+static void
+history_tail(void)
+{
+	const int widths[] = {11, 3, 9};
+	Glyph blank = emptycell();
+	tnew(5,3);
+	feed("A\033[31m⣿⣿⣿⣿\033[0m\033[2G\033[K\r\nB ⠋\r\nC\r\nD");
+	for (size_t i=0; i<LEN(widths); ++i) {
+		tresize(widths[i],3);
+		CHECK(thistorypage(1) && viewoffset()==1);
+		Line saved = lineat(-1);
+		CHECK(saved[0].u=='A');
+		for (int x=1; x<term.col; ++x)
+			CHECK(saved[x].u==blank.u && !ATTRCMP(saved[x],blank));
+		CHECK(lineat(0)[2].u==0x280b && !tbrailleneighbor(2,1));
+		thistorybottom();
+	}
+}
+
 static void
 reflow_sizes(void)
 {
@@ -234,11 +276,13 @@ int
 main(int argc, char **argv)
 {
 	const struct { const char *name; void (*run)(void); int needs_reflow; } cases[] = {
+		{"keyboard/buffer", key_buffer, 0},
 		{"boxdraw/copy", boxdraw_copy, 0},
 		{"delayed-wrap/copy", delayed_wrap, 0}, {"wide-edge", wide_edge, 0},
 		{"scroll-region/IL/DL", scroll_region, 0}, {"alt/cursor", alt_roundtrip, 0},
 		{"scrollback/viewport/eviction", scrollback, 0},
 		{"visible-reflow", visible_reflow, 1}, {"history-reflow", history_reflow, 1}, {"wide-reflow", reflow_wide, 1},
+		{"history-tail/braille", history_tail, 1},
 		{"mixed-size-history", reflow_sizes, 1}, {"styled-spans", reflow_spans, 1},
 		{"cursor/alt-reflow", reflow_cursor, 1}, {"history-anchor/selection", reflow_anchor, 1},
 	};
