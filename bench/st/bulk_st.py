@@ -70,7 +70,7 @@ def measure(lib, fd, sock, start, mib, probe):
         if now >= deadline: raise RuntimeError('bulk output or probe timed out')
         if probe and done_ns is None and pending is None and now >= next_key:
             pending = time.monotonic_ns(); lib.press(); next_key = now+.025
-        if done_ns is not None and visible is None and lib.sample(3, 3) == COLOR:
+        if done_ns is not None and visible is None and lib.marker_pixel() == COLOR:
             visible = time.monotonic()
             if pending is None: break
         wait = .002 if done_ns else .1

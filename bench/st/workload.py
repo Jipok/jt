@@ -1,9 +1,11 @@
 """Runs *inside* the PTY of st; only writes terminal bytes, never draws X pixels."""
+import fcntl
 import json
 import math
 import os
 import select
 import socket
+import struct
 import sys
 import time
 import tty
@@ -121,8 +123,9 @@ def run(sock,scene,hz,seconds,cols,rows):
 
 if __name__=='__main__':
     sock=socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET);sock.connect('\0'+sys.argv[1]);tty.setraw(0)
-    sock.send(str(os.getpid()).encode());scene,hz,seconds=json.loads(sock.recv(1024));cols,rows=os.get_terminal_size(1)
-    sock.send(json.dumps([cols,rows]).encode())
+    sock.send(str(os.getpid()).encode());scene,hz,seconds=json.loads(sock.recv(1024))
+    rows,cols,xp,yp=struct.unpack('HHHH',fcntl.ioctl(1,tty.TIOCGWINSZ,b'\0'*8))
+    sock.send(json.dumps([cols,rows,xp//cols,yp//rows]).encode())
     if scene.startswith('history-'):
         from history_st import child
         child(sock,cols,rows)
@@ -131,6 +134,9 @@ if __name__=='__main__':
         child(sock,scene=='bulk-input',cols,rows)
     elif scene=='sync':
         from sync_st import child
+        child(sock)
+    elif scene=='file-drop':
+        from dnd_st import child
         child(sock)
     elif scene=='keyboard':
         from keys_st import key_child

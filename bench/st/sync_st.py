@@ -13,6 +13,13 @@ def child(sock):
     sock.send(b'armed')
     assert sock.recv(8) == b'go'
     while (data := sock.recv(1024)) != b'exit':
+        if data == b'mouse':
+            reply=b''
+            while not reply.endswith(b'm'):
+                assert select.select([0],[],[],1)[0], 'missing mouse report'
+                reply+=os.read(0,64)
+            sock.send(reply)
+            continue
         put(data + QUERY)  # response fences parsing, not presentation
         reply = b''
         while not reply.endswith(b'y'):
@@ -21,7 +28,7 @@ def child(sock):
             reply += os.read(0, 64)
         sock.send(reply)
 
-def check(lib, sock):
+def check(lib, sock, cw, ch):
     blue, red = 0x1020f0, 0xf01020
     def write(data, active):
         sock.send(data)
@@ -29,13 +36,13 @@ def check(lib, sock):
         assert sock.recv(64) == expected
     def visible(color):
         limit = time.monotonic() + 1
-        while lib.sample(3, 3) != color:
+        while lib.marker_pixel() != color:
             if time.monotonic() >= limit: raise RuntimeError('wrong final pixel')
             time.sleep(.002)
     def holds(color):
         limit = time.monotonic() + .035
         while time.monotonic() < limit:
-            if lib.sample(3, 3) != color: raise RuntimeError('partial frame visible')
+            if lib.marker_pixel() != color: raise RuntimeError('partial frame visible')
             time.sleep(.002)
     write(ESC+b'?25l'+HOME+BLUE, False)
     visible(blue)
@@ -87,10 +94,16 @@ def check(lib, sock):
 
     # A spinner stays a font glyph until an orthogonal Braille neighbor appears.
     hints=(C.c_int*4)(); assert lib.grid_hints(hints)
-    bx,by,cw,ch=hints
+    bx,by,dx,dy=hints
+    def origin(color):
+        # Locate the leading edge of a solid first cell; the WM increments are not glyph metrics.
+        mx,my=bx//2+cw//2,by//2+ch//2
+        return (next(x for x in range(mx+1) if lib.sample(x,my)==color),
+                next(y for y in range(my+1) if lib.sample(mx,y)==color))
+    ox,oy=origin(blue)
     def pixels(r,c):
         rgb=(C.c_uint*(cw*ch))()
-        assert lib.rgb_rect(bx//2+(c-1)*cw,by//2+(r-1)*ch,cw,ch,rgb)
+        assert lib.rgb_rect(ox+(c-1)*cw,oy+(r-1)*ch,cw,ch,rgb)
         return list(rgb)
     def bitmap(mask):
         bits=((1,2,4,64),(8,16,32,128))
@@ -263,3 +276,12 @@ def check(lib, sock):
         if time.monotonic()>=limit:raise RuntimeError('wrong exposed subcell border')
     holds(blue ^ 0xffffff); write(END, False); visible(red)
     assert lib.sample(w1-1,h1-1)==lib.sample(0,0)!=border
+    centered=os.getenv('BENCH_CENTERGRID')
+    if centered is not None:
+        assert (dx,dy)==(1,1)
+        ox,oy=origin(red)
+        assert (ox,oy)==(bx//2+int(centered)*((cw-1)//2),by//2+int(centered)*((ch-1)//2))
+        # Last pixel of cell (2,2), not (3,3), at the shifted origin.
+        write(ESC+b'?1000h'+ESC+b'?1006h', False)
+        lib.click_at(ox+2*cw-1,oy+2*ch-1)
+        sock.send(b'mouse'); assert sock.recv(128)==ESC+b'<0;2;2M'+ESC+b'<0;2;2m'

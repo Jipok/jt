@@ -54,7 +54,10 @@ def test(args,scene,rep):
             time.sleep(.001)
         lib.prepare(args.width,args.height);time.sleep(.1)
         hz=int(scene.split('-')[1]) if scene.startswith(('bars-','cell-','cava-')) else args.hz
-        conn.send(json.dumps((scene,hz,args.seconds)).encode());grid=json.loads(conn.recv(128));armed=conn.recv(256);audio_pid=None if armed==b'armed' else json.loads(armed)['cava_pid'];audio_cpu0=cpu(audio_pid)
+        conn.send(json.dumps((scene,hz,args.seconds)).encode());cols,rows,cw,ch=json.loads(conn.recv(128));grid=[cols,rows];armed=conn.recv(256);audio_pid=None if armed==b'armed' else json.loads(armed)['cava_pid'];audio_cpu0=cpu(audio_pid)
+        hints=(C.c_int*4)(); assert lib.grid_hints(hints)
+        # This pixel is inside the first cell for both fixed and centered grids.
+        lib.marker_point(hints[0]//2+cw//2,hints[1]//2+ch//2)
         if scene.startswith('history-'):
             from history_st import measure
             result=measure(args,lib,fd,conn,p.pid,grid,scene)
@@ -66,14 +69,19 @@ def test(args,scene,rep):
         d0=counters();lat=[];extra={};info=None;xs=args.server_pid;cp=lambda:[cpu(pid) for pid in (p.pid,xs,kid)]
         bulk=scene in ('bulk-log','bulk-input')
         if bulk:
-            if lib.sample(3,3)==0x11cb75:raise RuntimeError('stale bulk end marker')
+            if lib.marker_pixel()==0x11cb75:raise RuntimeError('stale bulk end marker')
             extra['pss_before_kib']=pss_kib(p.pid)
         a=cp();g=gpu(xs);start=time.monotonic();conn.send(b'go')
         if scene=='sync':
             from sync_st import check
-            check(lib,conn);conn.send(b'exit')
+            check(lib,conn,cw,ch);conn.send(b'exit')
             if p.wait(4)!=0:raise RuntimeError('sync workload exited unsuccessfully')
             return dict(type='trial',scene=scene,rep=rep,sync_verified=True)
+        if scene=='file-drop':
+            from dnd_st import check
+            check(conn,cred,env,cw,ch);conn.send(b'exit')
+            if p.wait(4)!=0:raise RuntimeError('drop child exited unsuccessfully')
+            return dict(type='trial',scene=scene,rep=rep,drop_verified=True)
         if scene=='keyboard':
             from keys_st import check
             results=check(lib,conn,args.require_kitty);conn.send(b'exit')
@@ -93,20 +101,20 @@ def test(args,scene,rep):
                 if not ready:raise RuntimeError('timed out waiting for cell sequence')
                 if conn in ready:info=json.loads(conn.recv(8192));completion=True
                 if lib.marker_changed():
-                    value=lib.sample(3,3)
+                    value=lib.marker_pixel()
                     if value>>16==173:seen.add(value&65535);last=value&65535
-            time.sleep(.055);value=lib.sample(3,3);last=value&65535
+            time.sleep(.055);value=lib.marker_pixel();last=value&65535
             if value>>16!=173 or last!=info['producer_frames']:raise RuntimeError('wrong final cell ID')
             seen.add(last);extra.update(observed_ids=len(seen),observed_fraction=len(seen)/last,last_id=last)
         elif scene.startswith('input'):
             pressed=[]
-            if lib.sample(3,3)!=0x1020f0:raise RuntimeError('wrong initial input marker')
+            if lib.marker_pixel()!=0x1020f0:raise RuntimeError('wrong initial input marker')
             rng=random.Random(args.seed+rep)
             for i in range(args.keys):
                 # Vary phase relative to scroll frames/timers, one key outstanding.
                 time.sleep(rng.uniform(.033,.095));lib.changes();t=time.monotonic_ns();lib.press();pressed.append(t);target=0xf01020 if i%2==0 else 0x1020f0
                 while True:
-                    if lib.marker_changed() and lib.sample(3,3)==target:break
+                    if lib.marker_changed() and lib.marker_pixel()==target:break
                     if time.monotonic_ns()-t>1_500_000_000:raise RuntimeError('no changed pixel after key')
                     select.select([fd],[],[],.02)
                 lat.append((time.monotonic_ns()-t)/1e6)
@@ -158,7 +166,7 @@ def test(args,scene,rep):
 
 def main():
     clean=os.getenv('BENCH_CLEAN_LATENCY')=='1'
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--binary',type=Path,required=True);ap.add_argument('--scenes',nargs='+',choices=SCENES+('cyrillic-digit','shade-grid','round-frames','double-grid','frame-grid','braille-wave','cava-60','cava-120','keyboard','keyboard-apps','sync','bulk-log','bulk-input','history-input','history-subcell','history-drag','history-anchor'),default=['input','input-stream'] if clean else list(SCENES))
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--binary',type=Path,required=True);ap.add_argument('--scenes',nargs='+',choices=SCENES+('file-drop','cyrillic-digit','shade-grid','round-frames','double-grid','frame-grid','braille-wave','cava-60','cava-120','keyboard','keyboard-apps','sync','bulk-log','bulk-input','history-input','history-subcell','history-drag','history-anchor'),default=['input','input-stream'] if clean else list(SCENES))
     for k,v in [('width',2560),('height',1440),('hz',60),('repeat',3),('keys',50),('seed',42)]:ap.add_argument('--'+k,type=int,default=v)
     ap.add_argument('--frame-hz',type=int,default=120,help='terminal cap (ST_FRAME_HZ); 0 tests RandR auto, independent of producer Hz')
     ap.add_argument('--startup-style',choices=('regular','bold','italic','bolditalic'),default='regular',help='font used in the first visible shell prompt')

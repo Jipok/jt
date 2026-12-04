@@ -4,7 +4,7 @@
 
 include config.mk
 
-SRC = st.c x.c monitor.c reflow.c keyboard.c
+SRC = st.c x.c monitor.c reflow.c keyboard.c dnd.c
 OBJ = $(SRC:.c=.o)
 
 all: st
@@ -17,7 +17,8 @@ config.h:
 
 st.o: config.h st.h win.h reflow.h
 reflow.o: st.h reflow.h
-x.o: arg.h config.h st.h win.h monitor.h keyboard.h
+x.o: arg.h config.h st.h win.h monitor.h keyboard.h dnd.h
+dnd.o: st.h dnd.h
 keyboard.o: st.h keyboard.h
 monitor.o: monitor.h
 
@@ -25,12 +26,12 @@ $(OBJ): config.h config.mk
 
 # Headless VT tests use the actual parser, selection and screen. The X11 entry
 # point is renamed *only* in this test object; no display or PTY is needed.
-bench/build/vt-x.o: x.c arg.h config.h st.h win.h monitor.h keyboard.h config.mk
+bench/build/vt-x.o: x.c arg.h config.h st.h win.h monitor.h keyboard.h dnd.h config.mk
 	mkdir -p bench/build
 	$(CC) $(STCFLAGS) -Dmain=vt_unused_xmain -c x.c -o $@
 
-bench/build/vt-screen: bench/st/vt_screen.c st.c st.h win.h reflow.h bench/build/vt-x.o monitor.o reflow.o keyboard.o
-	$(CC) $(STCFLAGS) -o $@ bench/st/vt_screen.c bench/build/vt-x.o monitor.o reflow.o keyboard.o $(STLDFLAGS)
+bench/build/vt-screen: bench/st/vt_screen.c st.c st.h win.h reflow.h bench/build/vt-x.o monitor.o reflow.o keyboard.o dnd.o
+	$(CC) $(STCFLAGS) -o $@ bench/st/vt_screen.c bench/build/vt-x.o monitor.o reflow.o keyboard.o dnd.o $(STLDFLAGS)
 
 check-vt: bench/build/vt-screen
 	bench/build/vt-screen
@@ -53,7 +54,7 @@ clean:
 dist: clean
 	mkdir -p st-$(VERSION)
 	cp -R FAQ LEGACY TODO LICENSE Makefile README config.mk\
-		config.def.h st.info st.1 arg.h st.h win.h monitor.h reflow.h keyboard.h $(SRC)\
+		config.def.h st.info st.1 arg.h st.h win.h monitor.h reflow.h keyboard.h dnd.h $(SRC)\
 		st-$(VERSION)
 	tar -cf - st-$(VERSION) | gzip > st-$(VERSION).tar.gz
 	rm -rf st-$(VERSION)
@@ -65,7 +66,12 @@ install: st
 	mkdir -p $(DESTDIR)$(MANPREFIX)/man1
 	sed "s/VERSION/$(VERSION)/g" < st.1 > $(DESTDIR)$(MANPREFIX)/man1/st.1
 	chmod 644 $(DESTDIR)$(MANPREFIX)/man1/st.1
-	tic -sx st.info
+	if test -n "$(DESTDIR)"; then \
+		mkdir -p "$(DESTDIR)$(PREFIX)/share/terminfo" && \
+		tic -sx -o "$(DESTDIR)$(PREFIX)/share/terminfo" st.info; \
+	else \
+		tic -sx st.info; \
+	fi
 	@echo Please see the README file regarding the terminfo entry of st.
 
 uninstall:

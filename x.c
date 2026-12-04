@@ -22,6 +22,7 @@ char *argv0;
 #include "win.h"
 #include "monitor.h"
 #include "keyboard.h"
+#include "dnd.h"
 
 typedef struct {
 	const char *name;
@@ -90,6 +91,7 @@ typedef struct {
 	int tw, th; /* tty width and height */
 	int w, h; /* window width and height */
 	int bufw, bufh; /* backing size through the last pixel of this grid */
+	int ox, oy; /* grid origin inside the window */
 	int ch; /* char height */
 	int cw; /* char width  */
 	int mode; /* window state/mode flags */
@@ -107,6 +109,7 @@ typedef struct {
 		XIM xim;
 		XIC xic;
 		XPoint spot;
+		int col, row;
 		XVaNestedList spotlist;
 	} ime;
 	Draw draw;
@@ -361,7 +364,7 @@ ttysend(const Arg *arg)
 int
 evcol(XEvent *e)
 {
-	int x = e->xbutton.x - borderpx;
+	int x = e->xbutton.x - win.ox;
 	LIMIT(x, 0, win.tw - 1);
 	return x / win.cw;
 }
@@ -369,7 +372,7 @@ evcol(XEvent *e)
 int
 evrow(XEvent *e)
 {
-	int y = e->xbutton.y - borderpx;
+	int y = e->xbutton.y - win.oy;
 	LIMIT(y, 0, win.th - 1);
 	return y / win.ch;
 }
@@ -547,6 +550,15 @@ propnotify(XEvent *e)
 	}
 }
 
+static void
+pastepaths(const char *s)
+{
+	thistorybottom();
+	if (IS_SET(MODE_BRCKTPASTE)) ttywrite("\033[200~", 6, 0);
+	ttywrite(s, strlen(s), 1);
+	if (IS_SET(MODE_BRCKTPASTE)) ttywrite("\033[201~", 6, 0);
+}
+
 void
 selnotify(XEvent *e)
 {
@@ -555,6 +567,8 @@ selnotify(XEvent *e)
 	uchar *data, *last, *repl;
 	Atom type, incratom, property = None;
 
+	if (e->type == SelectionNotify && dndselection(&e->xselection, pastepaths))
+		return;
 	incratom = XInternAtom(xw.dpy, "INCR", 0);
 
 	ofs = 0;
@@ -754,10 +768,26 @@ bmotion(XEvent *e)
 	mousesel(e, 0);
 }
 
+/* Move the published pixels without drawing pending PTY output. The GC
+ * retains the border color from the last draw (or a new blank pixmap). */
+static void
+xshiftgrid(int ox, int oy)
+{
+	int right = ox + win.tw, bottom = oy + win.th;
+	XRectangle padding[] = {
+		{0, 0, win.bufw, oy}, {0, bottom, win.bufw, win.bufh-bottom},
+		{0, oy, ox, win.th}, {right, oy, win.bufw-right, win.th},
+	};
+	XCopyArea(xw.dpy, xw.buf, xw.buf, dc.gc, win.ox, win.oy,
+	          win.tw, win.th, ox, oy);
+	XFillRectangles(xw.dpy, xw.buf, dc.gc, padding, LEN(padding));
+	XCopyArea(xw.dpy, xw.buf, xw.win, dc.gc, 0, 0, win.w, win.h, 0, 0);
+}
+
 void
 cresize(int width, int height)
 {
-	int col, row;
+	int col, row, ox, oy;
 
 	if (width != 0)
 		win.w = width;
@@ -769,13 +799,23 @@ cresize(int width, int height)
 	col = MAX(1, col);
 	row = MAX(1, row);
 
-	/* ConfigureNotify can change only the padding. NorthWestGravity keeps
-	 * the old pixels; Expose supplies new strips from the same pixmap.
-	 * Font changes use cresize(0, 0) and must still rebuild the surface. */
-	if (width && height && win.tw == col * win.cw && win.th == row * win.ch)
+	ox = centergrid ? MAX(borderpx, (win.w - col * win.cw) / 2) : borderpx;
+	oy = centergrid ? MAX(borderpx, (win.h - row * win.ch) / 2) : borderpx;
+	/* Font changes call cresize(0, 0) and still need a new surface. */
+	if (width && height && win.tw == col * win.cw && win.th == row * win.ch) {
+		if (ox == win.ox && oy == win.oy)
+			return; /* Expose copies newly visible padding from the pixmap. */
+		xshiftgrid(ox, oy);
+		win.ox = ox;
+		win.oy = oy;
+		xximspot(xw.ime.col, xw.ime.row);
 		return;
+	}
+	win.ox = ox;
+	win.oy = oy;
 	tresize(col, row);
 	xresize(col, row);
+	xximspot(xw.ime.col, xw.ime.row);
 	ttyresize(win.tw, win.th);
 	xrequestframe();
 }
@@ -792,7 +832,8 @@ xresize(int col, int row)
 	xw.buf = XCreatePixmap(xw.dpy, xw.win, win.bufw, win.bufh,
 			DefaultDepth(xw.dpy, xw.scr));
 	XftDrawChange(xw.draw, xw.buf);
-	xclear(0, 0, win.bufw, win.bufh);
+	XSetForeground(xw.dpy, dc.gc, dc.col[IS_SET(MODE_REVERSE) ? defaultfg : defaultbg].pixel);
+	XFillRectangle(xw.dpy, xw.buf, dc.gc, 0, 0, win.bufw, win.bufh);
 
 	/* resize to new width */
 	xw.specbuf = xrealloc(xw.specbuf, col * sizeof(GlyphFontSpec));
@@ -910,8 +951,7 @@ xhints(void)
 	sizeh->flags = PSize | PResizeInc | PBaseSize | PMinSize;
 	sizeh->height = win.h;
 	sizeh->width = win.w;
-	sizeh->height_inc = win.ch;
-	sizeh->width_inc = win.cw;
+	sizeh->height_inc = sizeh->width_inc = 1;
 	sizeh->base_height = 2 * borderpx;
 	sizeh->base_width = 2 * borderpx;
 	sizeh->min_height = win.ch + 2 * borderpx;
@@ -1272,6 +1312,7 @@ xinit(int cols, int rows)
 
 	XRecolorCursor(xw.dpy, cursor, &xmousefg, &xmousebg);
 
+	dndinit(xw.dpy, xw.win);
 	xw.xembed = XInternAtom(xw.dpy, "_XEMBED", False);
 	xw.wmdeletewin = XInternAtom(xw.dpy, "WM_DELETE_WINDOW", False);
 	xw.netwmname = XInternAtom(xw.dpy, "_NET_WM_NAME", False);
@@ -1330,7 +1371,7 @@ iscellshape(Rune u)
 int
 xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x, int y)
 {
-	float winx = borderpx + x * win.cw, winy = borderpx + y * win.ch, xp, yp;
+	float winx = win.ox + x * win.cw, winy = win.oy + y * win.ch, xp, yp;
 	ushort mode, prevmode = USHRT_MAX;
 	Font *font = &dc.font;
 	int frcflags = FRC_NORMAL;
@@ -1618,7 +1659,7 @@ void
 xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, int y)
 {
 	int charlen = len * ((base.mode & ATTR_WIDE) ? 2 : 1);
-	int winx = borderpx + x * win.cw, winy = borderpx + y * win.ch,
+	int winx = win.ox + x * win.cw, winy = win.oy + y * win.ch,
 	    width = charlen * win.cw;
 	Color *fg, *bg, *temp, revfg, revbg, truefg, truebg;
 	XRenderColor colfg, colbg;
@@ -1709,16 +1750,16 @@ xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, i
 
 	/* Intelligent cleaning up of the borders. */
 	if (x == 0) {
-		xclear(0, (y == 0)? 0 : winy, borderpx,
-			(winy + win.ch >= borderpx + win.th)? win.bufh : winy + win.ch);
+		xclear(0, (y == 0)? 0 : winy, win.ox,
+			(winy + win.ch >= win.oy + win.th)? win.bufh : winy + win.ch);
 	}
-	if (winx + width >= borderpx + win.tw) {
+	if (winx + width >= win.ox + win.tw) {
 		xclear(winx + width, (y == 0)? 0 : winy, win.bufw,
-			((winy + win.ch >= borderpx + win.th)? win.bufh : (winy + win.ch)));
+			((winy + win.ch >= win.oy + win.th)? win.bufh : (winy + win.ch)));
 	}
 	if (y == 0)
-		xclear(winx, 0, winx + width, borderpx);
-	if (winy + win.ch >= borderpx + win.th)
+		xclear(winx, 0, winx + width, win.oy);
+	if (winy + win.ch >= win.oy + win.th)
 		xclear(winx, winy + win.ch, winx + width, win.bufh);
 
 	/* Clean up the region we want to draw to. */
@@ -1765,6 +1806,7 @@ void
 xdrawcursor(int cx, int cy, Glyph g, int ox, int oy, Glyph og)
 {
 	Color drawcol;
+	int x = win.ox + cx * win.cw, y = win.oy + cy * win.ch;
 
 	/* remove the old cursor */
 	if (selected(ox, oy))
@@ -1816,37 +1858,19 @@ xdrawcursor(int cx, int cy, Glyph g, int ox, int oy, Glyph og)
 			break;
 		case 3: /* Blinking Underline */
 		case 4: /* Steady Underline */
-			XftDrawRect(xw.draw, &drawcol,
-					borderpx + cx * win.cw,
-					borderpx + (cy + 1) * win.ch - \
-						cursorthickness,
+			XftDrawRect(xw.draw, &drawcol, x, y + win.ch - cursorthickness,
 					win.cw, cursorthickness);
 			break;
 		case 5: /* Blinking bar */
 		case 6: /* Steady bar */
-			XftDrawRect(xw.draw, &drawcol,
-					borderpx + cx * win.cw,
-					borderpx + cy * win.ch,
-					cursorthickness, win.ch);
+			XftDrawRect(xw.draw, &drawcol, x, y, cursorthickness, win.ch);
 			break;
 		}
 	} else {
-		XftDrawRect(xw.draw, &drawcol,
-				borderpx + cx * win.cw,
-				borderpx + cy * win.ch,
-				win.cw - 1, 1);
-		XftDrawRect(xw.draw, &drawcol,
-				borderpx + cx * win.cw,
-				borderpx + cy * win.ch,
-				1, win.ch - 1);
-		XftDrawRect(xw.draw, &drawcol,
-				borderpx + (cx + 1) * win.cw - 1,
-				borderpx + cy * win.ch,
-				1, win.ch - 1);
-		XftDrawRect(xw.draw, &drawcol,
-				borderpx + cx * win.cw,
-				borderpx + (cy + 1) * win.ch - 1,
-				win.cw, 1);
+		XftDrawRect(xw.draw, &drawcol, x, y, win.cw - 1, 1);
+		XftDrawRect(xw.draw, &drawcol, x, y, 1, win.ch - 1);
+		XftDrawRect(xw.draw, &drawcol, x + win.cw - 1, y, 1, win.ch - 1);
+		XftDrawRect(xw.draw, &drawcol, x, y + win.ch - 1, win.cw, 1);
 	}
 }
 
@@ -1906,9 +1930,9 @@ copyrows(const int *dirty, int rows, int step)
 		while (BETWEEN(y, 0, rows-1) && dirty[y] >= 2 && dirty[y]-2-y == src-first)
 			y += step;
 		int top = MIN(first,y-step), n = (y-first)*step;
-		XCopyArea(xw.dpy, xw.buf, xw.buf, dc.gc, borderpx,
-		          borderpx + (top+src-first)*win.ch, win.tw, n*win.ch,
-		          borderpx, borderpx + top*win.ch);
+		XCopyArea(xw.dpy, xw.buf, xw.buf, dc.gc, win.ox,
+		          win.oy + (top+src-first)*win.ch, win.tw, n*win.ch,
+		          win.ox, win.oy + top*win.ch);
 		memset(paint.safe+top, 0, n);
 		memset(paint.braille+top, 0, n);
 	}
@@ -2053,9 +2077,9 @@ xfinishdraw(const int *dirty, int rows)
 			++y;
 			continue;
 		}
-		int top = y ? borderpx + y * win.ch : 0;
+		int top = y ? win.oy + y * win.ch : 0;
 		do ++y; while (y < rows && dirty[y]);
-		int bottom = y == rows ? win.h : borderpx + y * win.ch;
+		int bottom = y == rows ? win.h : win.oy + y * win.ch;
 		XCopyArea(xw.dpy, xw.buf, xw.win, dc.gc, 0, top,
 		          win.w, bottom - top, 0, top);
 	}
@@ -2067,11 +2091,13 @@ xfinishdraw(const int *dirty, int rows)
 void
 xximspot(int x, int y)
 {
+	xw.ime.col = x;
+	xw.ime.row = y;
 	if (xw.ime.xic == NULL)
 		return;
 
-	xw.ime.spot.x = borderpx + x * win.cw;
-	xw.ime.spot.y = borderpx + (y + 1) * win.ch;
+	xw.ime.spot.x = win.ox + x * win.cw;
+	xw.ime.spot.y = win.oy + (y + 1) * win.ch;
 
 	XSetICValues(xw.ime.xic, XNPreeditAttributes, xw.ime.spotlist, NULL);
 }
@@ -2318,6 +2344,7 @@ done:
 void
 cmessage(XEvent *e)
 {
+	if (dndmessage(&e->xclient)) return;
 	/*
 	 * See xembed specs
 	 *  http://standards.freedesktop.org/xembed-spec/xembed-spec-latest.html
