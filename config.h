@@ -45,11 +45,6 @@ int historyrows = 2000; /* maximum saved screen rows, main screen only */
 
 /* 0: active RandR output, or 60 Hz if unknown. ST_FRAME_HZ overrides this. */
 static unsigned int framehz = 0;
-/* Optional named outputs, in pixels. Others share the normal font and zoom. */
-static OutputFont outputfonts[] = {
-	/* {"eDP-1", 18}, */
-	{ NULL, 0 }
-};
 /* End an abandoned synchronized update even if the PTY falls silent. */
 static unsigned int synctimeout = 150; /* ms */
 

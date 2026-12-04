@@ -1,11 +1,12 @@
 /* See LICENSE for license details. */
 #include <stdlib.h>
-#include <string.h>
+#include <X11/Xatom.h>
 #include <X11/extensions/Xrandr.h>
 #include "monitor.h"
 
 /* Query topology only on RandR changes, not per ConfigureNotify or per frame. */
 static Display *dpy;
+static Atom dpiatom;
 static Window root;
 static int eventbase, stale, count;
 static Output *outputs;
@@ -23,16 +24,30 @@ rate(const XRRModeInfo *m)
 	return hz;
 }
 
+static int
+outputdpi(RROutput output)
+{
+	Atom type;
+	int format, dpi = 0;
+	unsigned long count, rest;
+	unsigned char *data = NULL;
+	if (XRRGetOutputProperty(dpy, output, dpiatom, 0, 1, False, False, XA_INTEGER,
+	                         &type, &format, &count, &rest, &data) == Success &&
+	    type == XA_INTEGER && format == 32 && count == 1 && !rest) {
+		long n = *(long *)data;
+		if (n > 0 && n <= 960) dpi = n;
+	}
+	XFree(data);
+	return dpi;
+}
+
 static void
-refresh(int names)
+refresh(void)
 {
 	XRRScreenResources *r = XRRGetScreenResourcesCurrent(dpy, root);
 	XRRCrtcInfo *c;
-	XRROutputInfo *info;
 	int i, j;
 
-	for (i = 0; i < count; ++i)
-		free(outputs[i].name);
 	free(outputs);
 	outputs = NULL;
 	count = stale = 0;
@@ -45,16 +60,13 @@ refresh(int names)
 		if (c->mode && c->noutput) {
 			Output *o = &outputs[count++];
 			o->id = r->crtcs[i];
+			o->dpi = outputdpi(c->outputs[0]);
 			o->x = c->x; o->y = c->y; o->w = c->width; o->h = c->height;
 			for (j = 0; j < r->nmode; ++j)
 				if (r->modes[j].id == c->mode) {
 					o->hz = rate(&r->modes[j]);
 					break;
 				}
-			if (names && (info = XRRGetOutputInfo(dpy, r, c->outputs[0]))) {
-				o->name = strdup(info->name);
-				XRRFreeOutputInfo(info);
-			}
 		}
 		XRRFreeCrtcInfo(c);
 	}
@@ -71,8 +83,9 @@ monitorinit(Display *display, Window screenroot)
 		return 0;
 	dpy = display;
 	root = screenroot;
+	dpiatom = XInternAtom(dpy, "DPI", False);
 	XRRSelectInput(dpy, root, RRScreenChangeNotifyMask | RRCrtcChangeNotifyMask |
-	               RROutputChangeNotifyMask);
+	               RROutputChangeNotifyMask | RROutputPropertyNotifyMask);
 	return stale = 1;
 }
 
@@ -81,6 +94,10 @@ monitorevent(XEvent *ev)
 {
 	if (!dpy || (ev->type != eventbase + RRScreenChangeNotify &&
 	             ev->type != eventbase + RRNotify))
+		return 0;
+	if (ev->type == eventbase + RRNotify &&
+	    ((XRRNotifyEvent *)ev)->subtype == RRNotify_OutputProperty &&
+	    ((XRROutputPropertyNotifyEvent *)ev)->property != dpiatom)
 		return 0;
 	if (ev->type == eventbase + RRScreenChangeNotify)
 		XRRUpdateConfiguration(ev);
@@ -110,12 +127,12 @@ choose(int x, int y, int w, int h)
 }
 
 const Output *
-monitorat(Window win, int w, int h, int names)
+monitorat(Window win, int w, int h)
 {
 	Window child;
 	int x, y;
 	const Output *out = NULL;
-	if (stale) refresh(names);
+	if (stale) refresh();
 	if (count == 1)
 		out = outputs;
 	else if (count && XTranslateCoordinates(dpy, win, root, 0, 0, &x, &y, &child))

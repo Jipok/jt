@@ -9,9 +9,6 @@ OBJ = $(SRC:.c=.o)
 
 all: st
 
-config.h:
-	cp config.def.h config.h
-
 .c.o:
 	$(CC) $(STCFLAGS) -c $<
 
@@ -54,7 +51,7 @@ clean:
 dist: clean
 	mkdir -p st-$(VERSION)
 	cp -R FAQ LEGACY TODO LICENSE Makefile README config.mk\
-		config.def.h themes st.desktop st.1 arg.h st.h win.h monitor.h reflow.h keyboard.h dnd.h $(SRC)\
+		config.h themes st.desktop st.1 arg.h st.h win.h monitor.h reflow.h keyboard.h dnd.h $(SRC)\
 		st-$(VERSION)
 	tar -cf - st-$(VERSION) | gzip > st-$(VERSION).tar.gz
 	rm -rf st-$(VERSION)

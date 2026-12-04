@@ -26,11 +26,6 @@ char *argv0;
 #include "keyboard.h"
 #include "dnd.h"
 
-typedef struct {
-	const char *name;
-	double pixels;
-} OutputFont;
-
 /* types used in config.h */
 typedef struct {
 	uint mod;
@@ -280,6 +275,7 @@ static int frccap = 0;
 static char *usedfont = NULL;
 static double usedfontsize = 0;
 static double defaultfontsize = 0;
+static double fontpoints; /* requested point size, before Xft applies screen DPI */
 
 static char *opt_class = NULL;
 static char **opt_cmd  = NULL;
@@ -342,7 +338,7 @@ void
 zoomabs(const Arg *arg)
 {
 	xunloadfonts();
-	xloadfonts(usedfont, arg->f);
+	xloadfonts(usedfont, MAX(2, arg->f));
 	cresize(0, 0);
 	redraw();
 	xhints();
@@ -1239,6 +1235,7 @@ xloadfonts(const char *fontstr, double fontsize)
 			usedfontsize = fontval;
 		} else if (FcPatternGetDouble(pattern, FC_SIZE, 0, &fontval) ==
 				FcResultMatch) {
+			fontpoints = fontval;
 			usedfontsize = -1;
 		} else {
 			/*
@@ -2820,30 +2817,28 @@ static int pending;
 static void
 selectoutput(void)
 {
-	/* The trailing unnamed profile is the original -f/config.h font. */
-	static size_t profile = LEN(outputfonts)-1;
-	static double saved[LEN(outputfonts)], normal;
-	const Output *o = monitorat(xw.win, win.w, win.h, outputfonts[0].name != NULL);
+	static double normal;
+	const Output *o = monitorat(xw.win, win.w, win.h);
 	double hz = framehz ? framehz : o && o->hz > 0 ? o->hz : 60;
-	double step = 1000.0 / hz;
-	size_t i;
+	double dpi = o ? o->dpi : 0;
+	int mm = DisplayHeightMM(xw.dpy, xw.scr);
 
+	double step = 1000.0 / hz;
 	if (nextframe)
 		nextframe += step - interval; /* keep deadline relative to last draw */
 	interval = step;
-	for (i = 0; outputfonts[i].name; ++i)
-		if (o && o->name && !strcmp(outputfonts[i].name, o->name))
-			break;
-	if (profile == i)
-		return;
 	if (!normal)
 		normal = defaultfontsize;
-	saved[profile] = usedfontsize;
-	profile = i;
-	defaultfontsize = outputfonts[i].name ? outputfonts[i].pixels : normal;
-	double size = saved[i] ? saved[i] : defaultfontsize;
-	if (fabs(size - usedfontsize) > 0.01)
+	/* Preserve Xft's point-size match if its DPI was set explicitly. */
+	if (!dpi && mm > 0 && !(fontpoints && XGetDefault(xw.dpy, "Xft", "dpi")))
+		dpi = 25.4 * DisplayHeight(xw.dpy, xw.scr) / mm;
+	double base = dpi > 0 && dpi <= 960 ?
+	    MAX(2, dpi * (fontpoints ? fontpoints / 72 : normal / 96)) : normal;
+	if (fabs(base - defaultfontsize) > 0.01) {
+		double size = usedfontsize * base / defaultfontsize;
+		defaultfontsize = base;
 		zoomabs(&(Arg){ .f = size });
+	}
 }
 
 static double
@@ -2916,7 +2911,7 @@ run(int ptyfd)
 	struct timespec wait, *timeout;
 	double now, deadline, remaining;
 	int firstoutput = 1, needim = 1, watch = 0, moved = 0;
-	int probe = !framehz || outputfonts[0].name;
+	int probe = 1;
 	interval = 1000.0 / (framehz ? framehz : 60);
 
 	/* Waiting for window mapping */
@@ -3028,14 +3023,14 @@ run(int ptyfd)
 			needim = 0;
 			ximinit();
 		}
-		if (probe && nextframe && (!firstoutput || outputfonts[0].name)) {
+		if (probe && nextframe && !firstoutput) {
 			/* Default path: send the first PTY frame before querying RandR. */
 			probe = 0;
 			watch = monitorinit(xw.dpy, RootWindow(xw.dpy, xw.scr));
-			moved = 1;
-		}
-		if (watch && moved)
 			selectoutput();
+		} else if (watch && moved) {
+			selectoutput();
+		}
 		moved = 0;
 	}
 }

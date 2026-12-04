@@ -155,10 +155,13 @@ discards all saved titles.
 Redraw cap in Hz (1 to 1000), or 0 to follow the current RandR output.
 Without a usable mode, automatic mode uses 60 Hz. This is not vsync.
 .SH CUSTOMIZATION
-Optional output-specific font sizes in pixels can be set in outputfonts in
-config.h. Named profiles remember manual zoom for the lifetime of the window;
-unlisted outputs share the regular font and zoom. Refresh rate alone does not
-change the font.
+The active output's RandR DPI property (as provided by XLibre) takes priority
+for font scaling. Without it, st follows the global screen DPI, including live
+changes via xrandr \-\-dpi. For point-sized fonts, an explicit Xft.dpi takes
+priority over screen DPI. Pixel sizes are relative to 96 DPI. For example,
+.B xrandr \-\-output eDP-1 \-\-set DPI 192
+sets double scale for a pixel font on that output. Manual zoom is relative to
+the current scale; changing refresh rate alone does not affect the font.
 X resources are read on startup. The default resource instance is st and
 class is St; override these with \-n and \-c. Use st.font (\-f wins),
 st.borderpx, st.centergrid (0 by default, 1 to center), st.cwscale, st.chscale and st.historyrows
