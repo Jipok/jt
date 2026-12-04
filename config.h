@@ -5,7 +5,7 @@
  *
  * font: see http://freedesktop.org/software/fontconfig/fontconfig-user.html
  */
-static char *font = "Liberation Mono:pixelsize=12:antialias=true:autohint=true";
+static char *font = "monospace:size=11.25";
 static int borderpx = 0;
 static int centergrid = 0; /* Share spare pixels between opposite edges. */
 static int boxdraw_bold = 1; /* Thicken frame strokes on SGR 1. */
@@ -49,7 +49,7 @@ static unsigned int framehz = 0;
 static unsigned int synctimeout = 150; /* ms */
 
 /* Blink interval for text and explicitly blinking cursor styles (0 disables both). */
-static unsigned int blinktimeout = 800;
+static unsigned int blinktimeout = 0;
 
 /*
  * thickness of underline and bar cursors
@@ -93,8 +93,8 @@ static const char *colorname[] = {
 	[255] = 0,
 
 	/* more colors can be added after 255 to use with DefaultXX */
-	"#cccccc",
-	"#555555",
+	"#d8d8d8", /* cursor */
+	"#181818", /* cursor over selection */
 	"#d8d8d8", /* default foreground colour */
 	"#181818", /* default background colour */
 };
@@ -152,6 +152,8 @@ static MouseShortcut mshortcuts[] = {
 #define MODKEY Mod1Mask
 #define TERMMOD (ControlMask|ShiftMask)
 
+static int ctrlcopy = 1; /* Ctrl+C copies; Ctrl+Shift+C sends Ctrl+C. */
+
 static Shortcut shortcuts[] = {
 	/* mask                 keysym          function        argument */
 #ifdef __linux__
@@ -166,7 +168,6 @@ static Shortcut shortcuts[] = {
 	{ ControlMask,          XK_minus,       zoom,           {.f = -1} },
 	{ ControlMask,          XK_KP_Subtract, zoom,           {.f = -1} },
 	{ ControlMask,          XK_0,           zoomreset,      {.f =  0} },
-	{ TERMMOD,              XK_C,           clipcopy,       {.i =  0} },
 	{ TERMMOD,              XK_V,           clippaste,      {.i =  0} },
 	{ TERMMOD,              XK_Y,           selpaste,       {.i =  0} },
 	{ ShiftMask,            XK_Insert,      selpaste,       {.i =  0} },

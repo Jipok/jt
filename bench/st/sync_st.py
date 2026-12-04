@@ -183,6 +183,9 @@ def cursor_blink(lib,sock,cw,ch,pid):
         assert refs[style]!=bare
         quiet(str(style),refs[style])
     assert len(set(refs.values()))==3 and refs[2]==default
+    from theme_st import load
+    frame(ESC+b'1 q');quiet('default_blink_disabled',default)
+    load('st.blinktimeout: 200\n')
     for style,steady in ((1,2),(0,2),(3,4),(5,6)):
         frame(ESC+f'{style} q'.encode());wait(refs[steady]);wait(bare);wait(refs[steady])
     frame(ESC+b'?25l');quiet('hidden',bare)
@@ -196,14 +199,13 @@ def cursor_blink(lib,sock,cw,ch,pid):
     frame(b'X'+at(2,3));quiet('reset',default)
 
     # Reload while both the text and the application-selected bar are invisible.
-    from theme_st import load
-    load('st.blinktimeout: 200\n')
     frame(at(2,5)+b'X '+ESC+b'5mX'+ESC+b'0m'+at(2,3)+ESC+b'5 q')
     wait(bare);wait(cell(10),7)
     load('st.blinktimeout: 0\nst.cursorshape: 2\n')
     wait(cell(5),7);quiet('xrdb_off',refs[6])
     assert cell(7)==cell(5)
-    load('');wait(bare);wait(refs[6])
+    load('st.blinktimeout: 200\n');wait(bare)
+    load('');quiet('resource_removed',refs[6]);assert cell(7)==cell(5)
     return dict(idle_damage_and_switches=idle)
 
 

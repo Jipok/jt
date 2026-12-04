@@ -121,8 +121,14 @@ Reset to default font size.
 .B Ctrl-Shift-y
 Paste from primary selection (middle mouse button).
 .TP
+.B Ctrl-c
+Copy the current selection to the clipboard. With no selection, do nothing.
+.TP
 .B Ctrl-Shift-c
-Copy the selected text to the clipboard selection.
+Send Ctrl-c to the foreground program. In a normal shell this interrupts the
+running command; a raw-mode application handles the key itself.
+Set st.ctrlCopy to 0 in X resources before opening a window to restore
+Ctrl-c for the application and Ctrl-Shift-c for copying.
 .TP
 .B Ctrl-Shift-v
 Paste from the clipboard selection.
@@ -169,7 +175,8 @@ for new windows. st.cursorshape sets the initial and reset cursor style:
 1/2 for a blinking/steady block, 3/4 for an underline, 5/6 for a bar.
 Changing it does not override the cursor in an existing window.
 st.blinktimeout is the interval in milliseconds for blinking text and cursor
-styles (default 800). It updates live; 0 stops blinking in the visible phase.
+styles (default 0, no blinking). Changing it to 0 in a running window restores
+the visible phase.
 Palette keys st.color0 through st.color15, st.foreground,
 st.background and st.cursorColor also update in running windows when xrdb
 changes RESOURCE_MANAGER. An OSC color override lasts until the application

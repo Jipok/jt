@@ -48,7 +48,6 @@ typedef struct {
 #define XK_SWITCH_MOD (1<<13|1<<14)
 
 /* function definitions used in config.h */
-static void clipcopy(const Arg *);
 static void clippaste(const Arg *);
 static void numlock(const Arg *);
 static void selpaste(const Arg *);
@@ -285,7 +284,7 @@ static char *opt_io    = NULL;
 static char *opt_name  = NULL;
 static char *opt_title = NULL;
 
-static uint buttons; /* bit field of pressed buttons */
+static uint buttons; /* presses routed to the application, until their release */
 
 void
 xsetclipboard(char *text)
@@ -294,12 +293,6 @@ xsetclipboard(char *text)
 	free(xsel.clipboard);
 	xsel.clipboard = text;
 	XSetSelectionOwner(xw.dpy, clipboard, xw.win, CurrentTime);
-}
-
-void
-clipcopy(const Arg *dummy)
-{
-	if (xsel.primary) xsetclipboard(xstrdup(xsel.primary));
 }
 
 void
@@ -557,10 +550,9 @@ bpress(XEvent *e)
 	struct timespec now;
 	int snap;
 
-	if (1 <= btn && btn <= 11)
-		buttons |= 1 << (btn-1);
-
 	if (IS_SET(MODE_MOUSE) && !(e->xbutton.state & forcemousemod)) {
+		if (BETWEEN(btn, 1, 11))
+			buttons |= 1 << (btn-1);
 		mousereport(e);
 		return;
 	}
@@ -579,7 +571,6 @@ bpress(XEvent *e)
 		linkcursor(0);
 		if (urlhit(e->xbutton.x, e->xbutton.y, e->xbutton.state, uri)) {
 			/* Don't report a release or drag for a press handled here. */
-			buttons &= ~1;
 			url.consumed = 1;
 			turlopen(uri, XConnectionNumber(xw.dpy));
 			return;
@@ -796,8 +787,12 @@ brelease(XEvent *e)
 {
 	int btn = e->xbutton.button;
 
-	if (1 <= btn && btn <= 11)
+	if (BETWEEN(btn, 1, 11) && (buttons & (1 << (btn-1)))) {
 		buttons &= ~(1 << (btn-1));
+		if (IS_SET(MODE_MOUSE))
+			mousereport(e);
+		return;
+	}
 
 	if (btn == Button1 && url.consumed) {
 		url.consumed = 0;
@@ -805,11 +800,6 @@ brelease(XEvent *e)
 			linkpoll();
 		return;
 	}
-	if (IS_SET(MODE_MOUSE) && !(e->xbutton.state & forcemousemod)) {
-		mousereport(e);
-		return;
-	}
-
 	if (mouseaction(e, 1))
 		return;
 	if (btn == Button1)
@@ -824,15 +814,14 @@ bmotion(XEvent *e)
 	if (url.consumed)
 		return;
 	linkevents((e->xmotion.state & ControlMask) != 0);
-	if (IS_SET(MODE_MOUSE) && !(e->xmotion.state & forcemousemod)) {
+	if ((e->xmotion.state & Button1Mask) && !(buttons & 1)) {
+		mousesel(e, 0);
+	} else if (IS_SET(MODE_MOUSE) && (buttons || !(e->xmotion.state & forcemousemod))) {
 		linkcursor(0);
 		mousereport(e);
-		return;
-	}
-	if (e->xmotion.state & Button1Mask)
-		mousesel(e, 0);
-	else
+	} else {
 		linkcursor(IS_SET(MODE_FOCUSED) && urlhit(e->xmotion.x, e->xmotion.y, e->xmotion.state, uri));
+	}
 }
 
 /* Move the published pixels without drawing pending PTY output. The GC
@@ -998,6 +987,7 @@ xresources(int initial)
 		historyrows = resnumber(db, "historyrows", historyrows, 0, 1000000, 1);
 		cwscale = resnumber(db, "cwscale", cwscale, .25, 4, 0);
 		chscale = resnumber(db, "chscale", chscale, .25, 4, 0);
+		ctrlcopy = resnumber(db, "ctrlCopy", ctrlcopy, 0, 1, 1);
 		cursorshape = resnumber(db, "cursorshape", cursorshape, 0, 7, 1);
 	}
 	unsigned int ms = resnumber(db, "blinktimeout", blinktimeout, 0, UINT_MAX, 1);
@@ -1900,13 +1890,13 @@ xunderline(int style, Color *ink, int x, int y, int width)
 	int size = MIN(dc.font.height, win.ch);
 	int t = MAX(1, (size+8)/20);
 	if (size < 3 && style <= 3) style = 1;
-	int h = style == 1 ? 1 : style <= 3 ? 3*t : t;
+	int h = style == 2 || style == 3 ? 3*t : t;
 	/* Place the ink in the natural font box, then clip its position to the cell. */
 	int pos = dc.font.height-h;
 	if (style != 3) pos = MIN(pos, dc.font.ascent+1-h/2);
 	int top = y + MAX(0, MIN(win.textdy+pos, win.ch-h));
 	if (style == 1) {
-		XftDrawRect(xw.draw, ink, x, top, width, 1);
+		XftDrawRect(xw.draw, ink, x, top, width, t);
 		return;
 	}
 	if (style == 2) {
@@ -1985,13 +1975,28 @@ xfillrun(InkRun *run, const XftGlyphFontSpec *specs, Glyph base, int len, int x,
 	if (len && !specs[0].font) run->mode |= base.mode & ATTR_BOLD;
 }
 
+/* Paint cache only; selection and SGR 7 must remain distinguishable. */
+enum { PAINT_SELECTED = 1 << 15 };
+
+static void
+paintcolors(Glyph g, Color *fg, Color *bg)
+{
+	int sel = !!(g.mode & PAINT_SELECTED);
+	int reverse = !!(g.mode & ATTR_REVERSE) ^ sel;
+	cellcolor(g, 1, reverse ? bg : fg);
+	cellcolor(g, 0, reverse ? fg : bg);
+	if (sel && fg->pixel == bg->pixel) {
+		int invert = IS_SET(MODE_REVERSE);
+		*fg = dc.col[invert ? defaultfg : defaultbg];
+		*bg = dc.col[invert ? defaultbg : defaultfg];
+	}
+}
+
 static void
 xdrawbackground(InkRun *run, const XftGlyphFontSpec *specs, Glyph g, int len, int x, int y)
 {
 	Color fg, bg;
-	int reverse = g.mode & ATTR_REVERSE;
-	cellcolor(g, 1, reverse ? &bg : &fg);
-	cellcolor(g, 0, reverse ? &fg : &bg);
+	paintcolors(g, &fg, &bg);
 	xfillrun(run, specs, g, len, x, y, fg, bg);
 }
 
@@ -2022,8 +2027,10 @@ xdrawink(InkRun *run, int winy)
 	}
 
 	if (run->mode & ATTR_STRUCK) {
-		XftDrawRect(xw.draw, fg, winx, winy + win.textdy + 2 * dc.font.ascent / 3,
-				width, 1);
+		int t = MAX(1, MIN(win.ch, (int)(usedfontsize / 20 + .5)));
+		int top = win.textdy + 2 * dc.font.ascent / 3 - t / 2;
+		LIMIT(top, 0, win.ch-t);
+		XftDrawRect(xw.draw, fg, winx, winy + top, width, t);
 	}
 }
 
@@ -2143,10 +2150,17 @@ xdrawcursor(int cx, int cy, Glyph g, int moved)
 	}
 
 	int sel = selected(cx, cy);
-	int swap = !!(g.mode & ATTR_REVERSE) ^ sel;
 	/* U+2588 paints every pixel in the cell with its foreground. */
 	int solid = g.u == 0x2588 && !glyphhidden(g);
-	double under = light(cellcolor(g, swap ^ solid, NULL));
+	double under;
+	if (sel) {
+		Color fg, bg;
+		g.mode |= PAINT_SELECTED;
+		paintcolors(g, &fg, &bg);
+		under = light(solid ? fg.color : bg.color);
+	} else {
+		under = light(cellcolor(g, !!(g.mode & ATTR_REVERSE) ^ solid, NULL));
+	}
 	Color preferred = dc.col[sel ? defaultrcs : defaultcs];
 	Color text = dc.col[sel ? defaultfg : defaultbg];
 	Color drawcol = cursorcontrast(preferred, text, under, 3.0);
@@ -2367,7 +2381,7 @@ xdrawspan(Line line, int x1, int y1, int x2, int raw)
 		new = line[x];
 		if (new.mode & ATTR_WDUMMY)
 			continue;
-		if (raw && selected(x,y1)) new.mode ^= ATTR_REVERSE;
+		if (raw && selected(x,y1)) new.mode |= PAINT_SELECTED;
 		if (i > 0 && (ATTRCMP(base, new) || (specs[0].font == NULL) != (specs[i].font == NULL))) {
 			xdrawbackground(&paint.runs[nruns++], specs, base, i, ox, y1);
 			specs += i;
@@ -2421,7 +2435,7 @@ xdrawline(Line line, int y)
 	if (paint.bulk) goto whole;
 	for (int x = 0; x < paint.cols; ++x) {
 		Glyph g = line[x];
-		if (selected(x,y)) g.mode ^= ATTR_REVERSE;
+		if (selected(x,y)) g.mode |= PAINT_SELECTED;
 		int dirty = !valid || old[x].u != g.u || ATTRCMP(old[x], g);
 		int ink = cellink(g);
 		if (ink == FULL_ROW) goto whole;
@@ -2698,6 +2712,37 @@ hexkey(XKeyEvent *e, int action)
 	return 1;
 }
 
+/* Keep repeats and release on the route chosen at press, even if Shift goes up. */
+static int
+copykey(XKeyEvent *e, int action, int flags)
+{
+	enum { COPY = 1, INTERRUPT };
+	static uchar route[256];
+	unsigned k = e->keycode, mods = (e->state & 0xff) & ~(ignoremod | LockMask);
+	if (!k || k >= LEN(route)) return 0;
+	if (action == KEY_PRESS) {
+		route[k] = 0;
+		if (mods != TERMMOD && !(ctrlcopy && mods == ControlMask)) return 0;
+		KeySym sym = XkbKeycodeToKeysym(e->display, k, XkbGroupForCoreState(e->state), 0);
+		if (BETWEEN(sym, 0x100, 0xfcff) || sym >= 0x01000000) sym = keybase(e);
+		if (sym != XK_c) return 0;
+		route[k] = ctrlcopy && mods == TERMMOD ? INTERRUPT : COPY;
+	}
+	int bind = route[k];
+	if (action == KEY_RELEASE) route[k] = 0;
+	if (bind == COPY && action == KEY_PRESS) {
+		char *text = getsel();
+		if (text) xsetclipboard(text);
+	} else if (bind == INTERRUPT) {
+		e->state &= ~ShiftMask;
+		if (!(flags && kittysend(e, action, XK_c, "\003", 1, flags)) && action != KEY_RELEASE) {
+			thistorybottom();
+			ttywrite("\003", 1, 1);
+		}
+	}
+	return bind != 0;
+}
+
 static void
 kpress(XKeyEvent *e, int action)
 {
@@ -2708,7 +2753,7 @@ kpress(XKeyEvent *e, int action)
 	Status status;
 	Shortcut *bp;
 
-	if (IS_SET(MODE_KBDLOCK))
+	if (IS_SET(MODE_KBDLOCK) || copykey(e, action, flags))
 		return;
 	if (action == KEY_RELEASE) {
 		if (flags & KEY_EVENTS)
