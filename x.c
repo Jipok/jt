@@ -90,7 +90,9 @@ typedef struct {
 	Display *dpy;
 	Colormap cmap;
 	Window win;
-	Drawable buf;
+	Drawable buf;            /* text only, also the source of fast scroll blits */
+	Pixmap frame;            /* published composite, only with image placements */
+	Picture dstpicture;
 	GlyphFontSpec *specbuf; /* font spec buffer used for rendering */
 	Atom xembed, wmdeletewin, netwmname, netwmiconname, netwmpid;
 	struct {
@@ -834,10 +836,13 @@ xshiftgrid(int ox, int oy)
 		{0, 0, win.bufw, oy}, {0, bottom, win.bufw, win.bufh-bottom},
 		{0, oy, ox, win.th}, {right, oy, win.bufw-right, win.th},
 	};
-	XCopyArea(xw.dpy, xw.buf, xw.buf, dc.gc, win.ox, win.oy,
-	          win.tw, win.th, ox, oy);
-	XFillRectangles(xw.dpy, xw.buf, dc.gc, padding, LEN(padding));
-	XCopyArea(xw.dpy, xw.buf, xw.win, dc.gc, 0, 0, win.w, win.h, 0, 0);
+	Drawable layers[] = { xw.buf, xw.frame };
+	for (size_t i=0; i<LEN(layers) && layers[i]; ++i) {
+		XCopyArea(xw.dpy, layers[i], layers[i], dc.gc, win.ox, win.oy,
+		          win.tw, win.th, ox, oy);
+		XFillRectangles(xw.dpy, layers[i], dc.gc, padding, LEN(padding));
+	}
+	XCopyArea(xw.dpy, xw.frame ? xw.frame:xw.buf, xw.win, dc.gc, 0, 0, win.w, win.h, 0, 0);
 }
 
 void
@@ -878,6 +883,15 @@ cresize(int width, int height)
 	xrequestframe();
 }
 
+static void
+freeframe(void)
+{
+	if (!xw.frame) return;
+	XRenderFreePicture(xw.dpy,xw.dstpicture);
+	XFreePixmap(xw.dpy,xw.frame);
+	xw.frame = None;
+}
+
 void
 xresize(int col, int row)
 {
@@ -886,6 +900,7 @@ xresize(int col, int row)
 
 	win.bufw = 2 * borderpx + win.tw + win.cw - 1;
 	win.bufh = 2 * borderpx + win.th + win.ch - 1;
+	freeframe();
 	XFreePixmap(xw.dpy, xw.buf);
 	xw.buf = XCreatePixmap(xw.dpy, xw.win, win.bufw, win.bufh,
 			DefaultDepth(xw.dpy, xw.scr));
@@ -2475,18 +2490,101 @@ whole:
 }
 
 void
-xfinishdraw(const int *dirty, int rows)
+xcellsize(int *cw, int *ch)
 {
+	*cw=win.cw;
+	*ch=win.ch;
+}
+
+unsigned long
+ximgupload(unsigned char *rgba, int w, int h)
+{
+	XRenderPictFormat *fmt = XRenderFindStandardFormat(xw.dpy,PictStandardARGB32);
+	if (!fmt) return None;
+	XImage *xi = XCreateImage(xw.dpy,xw.vis,32,ZPixmap,0,(char *)rgba,w,h,32,0);
+	if (!xi) return None;
+	Picture picture = None;
+	if (xi->bits_per_pixel==32 && xi->bytes_per_line==4*w) {
+		for (int i=0; i<w*h; ++i) {
+			unsigned char *p=rgba+4*i;
+			unsigned a=p[3], r=(p[0]*a+127)/255, g=(p[1]*a+127)/255, b=(p[2]*a+127)/255;
+			if (xi->byte_order==LSBFirst) { p[0]=b; p[1]=g; p[2]=r; }
+			else { p[0]=a; p[1]=r; p[2]=g; p[3]=b; }
+		}
+		Pixmap pm=XCreatePixmap(xw.dpy,xw.win,w,h,32);
+		GC gc=XCreateGC(xw.dpy,pm,0,NULL);
+		XPutImage(xw.dpy,pm,gc,xi,0,0,0,0,w,h);
+		picture=XRenderCreatePicture(xw.dpy,pm,fmt,0,NULL);
+		XFreeGC(xw.dpy,gc);
+		XFreePixmap(xw.dpy,pm); /* picture retains the drawable */
+	}
+	xi->data=NULL; /* decoder owns the pixels */
+	XDestroyImage(xi);
+	return picture;
+}
+
+void
+ximgfree(unsigned long picture)
+{
+	XRenderFreePicture(xw.dpy,picture);
+}
+
+/* The text pixmap is never stamped with images. Blits and transparent PNGs
+ * thus both read fresh text; Expose uses only the last published composite. */
+static void
+compose(const Placement *p, int offset, int top, int end)
+{
+	for (; p; p=p->next) {
+		if (p->top+offset >= paint.rows) continue;
+		int x=win.ox+p->col*win.cw+p->dx, y=win.oy+(p->row+offset)*win.ch+p->dy;
+		int y0=MAX(MAX(top,y),win.oy+(p->top+offset)*win.ch);
+		int y1=MIN(MIN(end,y+p->dh),win.oy+(p->end+offset)*win.ch);
+		y1=MIN(y1,win.oy+win.th);
+		int w=MIN(p->dw,win.ox+win.tw-x);
+		if (w<=0 || y0>=y1) continue;
+		XTransform tr={.matrix={
+			{XDoubleToFixed((double)p->w/p->dw),0,XDoubleToFixed(p->x)},
+			{0,XDoubleToFixed((double)p->h/p->dh),XDoubleToFixed(p->y)},
+			{0,0,XDoubleToFixed(1)}}};
+		Picture src=p->image->picture;
+		XRenderSetPictureTransform(xw.dpy,src,&tr);
+		XRenderComposite(xw.dpy,PictOpOver,src,None,xw.dstpicture,0,y0-y,0,0,x,y0,w,y1-y0);
+	}
+}
+
+void
+xfinishdraw(const int *dirty, int rows, Graphics *g, int offset)
+{
+	static int previous_offset;
+	int first=g->first+offset, end=g->end+offset;
+	g->first=g->end=0;
+	/* A pinned history view can change its offset without dirtying the old
+	 * image rows. Recompose against the new live/history boundary. */
+	if (xw.frame && previous_offset!=offset) { first=0; end=rows; }
+	previous_offset=offset;
+	if (!g->places && xw.frame) {
+		freeframe();
+		first=0; end=rows;
+	} else if (g->places && !xw.frame) {
+		xw.frame=XCreatePixmap(xw.dpy,xw.win,win.bufw,win.bufh,DefaultDepth(xw.dpy,xw.scr));
+		xw.dstpicture=XRenderCreatePicture(xw.dpy,xw.frame,XRenderFindVisualFormat(xw.dpy,xw.vis),0,NULL);
+		XCopyArea(xw.dpy,xw.buf,xw.frame,dc.gc,0,0,win.bufw,win.bufh,0,0);
+		first=0; end=rows;
+	}
 	/* Include padding along the outer edges: glyph drawing clears it too. */
 	for (int y = 0; y < rows;) {
-		if (!dirty[y]) {
+		if (!dirty[y] && (y<first || y>=end)) {
 			++y;
 			continue;
 		}
 		int top = y ? win.oy + y * win.ch : 0;
-		do ++y; while (y < rows && dirty[y]);
+		do ++y; while (y < rows && (dirty[y] || (y>=first && y<end)));
 		int bottom = y == rows ? win.h : win.oy + y * win.ch;
-		XCopyArea(xw.dpy, xw.buf, xw.win, dc.gc, 0, top,
+		if (xw.frame) {
+			XCopyArea(xw.dpy,xw.buf,xw.frame,dc.gc,0,top,win.w,bottom-top,0,top);
+			compose(g->places,offset,top,bottom);
+		}
+		XCopyArea(xw.dpy, xw.frame ? xw.frame:xw.buf, xw.win, dc.gc, 0, top,
 		          win.w, bottom - top, 0, top);
 	}
 	XSetForeground(xw.dpy, dc.gc,
@@ -2520,7 +2618,7 @@ void
 expose(XEvent *ev)
 {
 	XExposeEvent *e = &ev->xexpose;
-	XCopyArea(xw.dpy, xw.buf, xw.win, dc.gc, e->x, e->y,
+	XCopyArea(xw.dpy, xw.frame ? xw.frame:xw.buf, xw.win, dc.gc, e->x, e->y,
 	          e->width, e->height, e->x, e->y);
 }
 

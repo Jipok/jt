@@ -1,5 +1,7 @@
 /* See LICENSE for license details. */
 
+#include "graphics.h"
+
 enum win_mode {
 	MODE_VISIBLE     = 1 << 0,
 	MODE_FOCUSED     = 1 << 1,
@@ -29,7 +31,7 @@ int xsyncactive(void);
 void xbell(void);
 void xdrawcursor(int, int, Glyph, int);
 void xdrawline(Line, int);
-void xfinishdraw(const int *, int);
+void xfinishdraw(const int *, int, Graphics *, int);
 void xloadcols(void);
 int xpreferdark(void);
 int xsetcolorname(int, const char *);

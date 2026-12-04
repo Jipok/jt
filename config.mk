@@ -14,9 +14,9 @@ PKG_CONFIG = pkg-config
 
 # includes and libs
 INCS = -I$(X11INC) \
-       `$(PKG_CONFIG) --cflags fontconfig freetype2 xkbcommon`
+       `$(PKG_CONFIG) --cflags fontconfig freetype2 xkbcommon libpng xrender`
 LIBS = -L$(X11LIB) -lm -lrt -lX11 -lXrandr -lutil -lXft \
-       `$(PKG_CONFIG) --libs fontconfig freetype2 xkbcommon`
+       `$(PKG_CONFIG) --libs fontconfig freetype2 xkbcommon libpng xrender`
 
 # flags
 STCPPFLAGS = -DVERSION=\"$(VERSION)\" -D_XOPEN_SOURCE=600 -D_GNU_SOURCE
@@ -26,7 +26,7 @@ STLDFLAGS = $(LIBS) $(LDFLAGS)
 # OpenBSD:
 #CPPFLAGS = -DVERSION=\"$(VERSION)\" -D_XOPEN_SOURCE=600 -D_BSD_SOURCE
 #LIBS = -L$(X11LIB) -lm -lX11 -lutil -lXft \
-#       `$(PKG_CONFIG) --libs fontconfig freetype2 xkbcommon`
+#       `$(PKG_CONFIG) --libs fontconfig freetype2 xkbcommon libpng xrender`
 #MANPREFIX = ${PREFIX}/man
 
 # compiler and linker

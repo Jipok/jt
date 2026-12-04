@@ -126,6 +126,7 @@ typedef struct {
 	int row;      /* nb row */
 	int col;      /* nb col */
 	History hist;
+	Graphics graphics[2]; /* main/alternate have independent image IDs */
 	KeyStack keys[2];
 	TCursor saved[2];
 	Line *line;   /* screen */
@@ -164,6 +165,7 @@ typedef struct {
 	char *buf;             /* allocated raw string */
 	size_t siz;            /* allocation size */
 	size_t len;            /* raw string length */
+	int discarded;         /* oversized APC: consume through its terminator */
 	char *args[STR_ARG_SIZ];
 	int narg;              /* nb of args */
 } STREscape;
@@ -1157,6 +1159,8 @@ treset(void)
 		term.tabs[i] = 1;
 	term.top = 0;
 	term.bot = term.row - 1;
+	imgclear(&term.graphics[0],1);
+	imgclear(&term.graphics[1],1);
 	term.mode = MODE_WRAP|MODE_UTF8;
 	memset(term.keys, 0, sizeof term.keys);
 	memset(term.trantbl, CS_USA, sizeof(term.trantbl));
@@ -1183,6 +1187,7 @@ tswapscreen(void)
 {
 	Line *tmp = term.line;
 
+	imgabort(&term.graphics[IS_SET(MODE_ALTSCREEN)]);
 	term.line = term.alt;
 	term.alt = tmp;
 	term.mode ^= MODE_ALTSCREEN;
@@ -1197,6 +1202,7 @@ static void
 scrollrows(int top, int bottom, int n, int reuse)
 {
 	if (!n) return;
+	imgscroll(&term.graphics[IS_SET(MODE_ALTSCREEN)],top,bottom+1,n);
 	if (!reuse) {
 		tsetdirt(top, bottom);
 		return;
@@ -1698,6 +1704,7 @@ tsetmode(int priv, int set, const int *args, int narg)
 					break;
 				alt = IS_SET(MODE_ALTSCREEN);
 				if (alt) {
+					imgclear(&term.graphics[1],1);
 					tclearregion(0, 0, term.col-1,
 							term.row-1);
 				}
@@ -1937,6 +1944,7 @@ csihandle(void)
 			if (!IS_SET(MODE_ALTSCREEN)) clearhistory();
 			break;
 		case 2: /* all */
+			imgclear(&term.graphics[IS_SET(MODE_ALTSCREEN)],0);
 			tclearregion(0, 0, term.col-1, term.row-1);
 			break;
 		default:
@@ -2178,6 +2186,16 @@ strhandle(void)
 		return;
 	}
 	strescseq.buf[strescseq.len] = '\0';
+	if (strescseq.type == '_') {
+		Graphics *g = &term.graphics[IS_SET(MODE_ALTSCREEN)];
+		if (strescseq.discarded) imgabort(g);
+		else if (strescseq.buf[0] == 'G') {
+			int x = term.c.x, y = term.c.y;
+			imgcommand(g,strescseq.buf+1,&x,&y,term.row);
+			if (x!=term.c.x || y!=term.c.y) tmoveto(x,y);
+		}
+		return;
+	}
 	switch (strescseq.type) {
 	case ']': /* OSC -- Operating System Command */
 		par = atoi(strescseq.buf);
@@ -2259,7 +2277,6 @@ strhandle(void)
 	case 'k': /* old title set compatibility */
 		xsettitle(strescseq.buf);
 		return;
-	case '_': /* APC -- Application Program Command */
 	case '^': /* PM -- Privacy Message */
 		return;
 	}
@@ -2682,11 +2699,18 @@ tputc(Rune u)
 	if (term.esc & ESC_STR) {
 		if (u == '\a' || u == 030 || u == 032 || u == 033 ||
 		   ISCONTROLC1(u)) {
+			if (strescseq.type=='_' && (u==030 || u==032))
+				imgabort(&term.graphics[IS_SET(MODE_ALTSCREEN)]);
 			term.esc &= ~(ESC_START|ESC_STR);
 			term.esc |= ESC_STR_END;
 			goto check_control_code;
 		}
 
+		if (strescseq.type == '_' && (strescseq.discarded ||
+		    strescseq.len+len > GRAPHICS_APC_MAX || u == 0)) {
+			strescseq.discarded = 1;
+			return;
+		}
 		if (strescseq.len+len >= strescseq.siz) {
 			/*
 			 * Here is a bug in terminals. If the user never sends
@@ -2932,6 +2956,9 @@ void
 tresize(int col, int row)
 {
 	if (col<1 || row<1) return;
+	/* A grid/font change requires a new layout, not a new PNG transfer. */
+	imgclear(&term.graphics[0],0);
+	imgclear(&term.graphics[1],0);
 	if (col==term.col && row==term.row) { tfulldirt(); return; }
 	int alt = !!IS_SET(MODE_ALTSCREEN);
 	Line **main = alt ? &term.alt : &term.line, **other = alt ? &term.line : &term.alt;
@@ -2973,7 +3000,7 @@ draw(void)
 	}
 	term.ocx = cx;
 	term.ocy = term.c.y;
-	xfinishdraw(term.dirty, term.row);
+	xfinishdraw(term.dirty, term.row, &term.graphics[IS_SET(MODE_ALTSCREEN)],viewoffset());
 	memset(term.dirty, 0, term.row * sizeof(*term.dirty));
 	if (ocx != term.ocx || ocy != term.ocy)
 		xximspot(term.ocx, term.ocy);

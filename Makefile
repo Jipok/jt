@@ -4,7 +4,7 @@
 
 include config.mk
 
-SRC = st.c x.c monitor.c reflow.c keyboard.c dnd.c
+SRC = st.c x.c monitor.c reflow.c keyboard.c dnd.c graphics.c
 OBJ = $(SRC:.c=.o)
 
 all: st
@@ -12,9 +12,10 @@ all: st
 .c.o:
 	$(CC) $(STCFLAGS) -c $<
 
-st.o: config.h st.h win.h reflow.h
+st.o: config.h st.h win.h reflow.h graphics.h
+graphics.o: st.h graphics.h
 reflow.o: st.h reflow.h
-x.o: arg.h config.h st.h win.h monitor.h keyboard.h dnd.h
+x.o: arg.h config.h st.h win.h monitor.h keyboard.h dnd.h graphics.h
 dnd.o: st.h dnd.h
 keyboard.o: st.h win.h keyboard.h
 monitor.o: monitor.h
@@ -23,12 +24,12 @@ $(OBJ): config.h config.mk
 
 # Headless VT tests use the actual parser, selection and screen. The X11 entry
 # point is renamed *only* in this test object; no display or PTY is needed.
-bench/build/vt-x.o: x.c arg.h config.h st.h win.h monitor.h keyboard.h dnd.h config.mk
+bench/build/vt-x.o: x.c arg.h config.h st.h win.h monitor.h keyboard.h dnd.h graphics.h config.mk
 	mkdir -p bench/build
 	$(CC) $(STCFLAGS) -Dmain=vt_unused_xmain -c x.c -o $@
 
-bench/build/vt-screen: bench/st/vt_screen.c st.c st.h win.h reflow.h bench/build/vt-x.o monitor.o reflow.o keyboard.o dnd.o
-	$(CC) $(STCFLAGS) -o $@ bench/st/vt_screen.c bench/build/vt-x.o monitor.o reflow.o keyboard.o dnd.o $(STLDFLAGS)
+bench/build/vt-screen: bench/st/vt_screen.c st.c st.h win.h reflow.h graphics.h bench/build/vt-x.o monitor.o reflow.o keyboard.o dnd.o graphics.o
+	$(CC) $(STCFLAGS) -o $@ bench/st/vt_screen.c bench/build/vt-x.o monitor.o reflow.o keyboard.o dnd.o graphics.o $(STLDFLAGS)
 
 check-vt: bench/build/vt-screen
 	bench/build/vt-screen
@@ -51,7 +52,7 @@ clean:
 dist: clean
 	mkdir -p st-$(VERSION)
 	cp -R FAQ LEGACY TODO LICENSE Makefile README config.mk\
-		config.h themes st.desktop st.1 arg.h st.h win.h monitor.h reflow.h keyboard.h dnd.h $(SRC)\
+		config.h themes st.desktop st.1 arg.h st.h win.h monitor.h reflow.h keyboard.h dnd.h graphics.h $(SRC)\
 		st-$(VERSION)
 	tar -cf - st-$(VERSION) | gzip > st-$(VERSION).tar.gz
 	rm -rf st-$(VERSION)
