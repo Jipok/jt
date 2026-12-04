@@ -219,7 +219,7 @@ static DC dc;
 static struct { char label[8]; unsigned char owned[256]; } hex;
 static struct { wchar_t *text; int len, caret; } preedit;
 /* One idle deadline for the text and cursor visible in the last frame. */
-static struct { double due; int text, cursor, cursoroff; } blink;
+static struct { double due; unsigned int interval; int text, cursor, cursoroff; } blink;
 typedef struct {
 	const XftGlyphFontSpec *specs;
 	Color fg, bg;
@@ -1002,6 +1002,17 @@ xresources(int initial)
 		historyrows = resnumber(db, "historyrows", historyrows, 0, 1000000, 1);
 		cwscale = resnumber(db, "cwscale", cwscale, .25, 4, 0);
 		chscale = resnumber(db, "chscale", chscale, .25, 4, 0);
+		cursorshape = resnumber(db, "cursorshape", cursorshape, 0, 7, 1);
+	}
+	unsigned int ms = resnumber(db, "blinktimeout", blinktimeout, 0, UINT_MAX, 1);
+	if (ms != blink.interval) {
+		blink.interval = ms;
+		blink.due = blink.cursoroff = 0;
+		if (IS_SET(MODE_BLINK)) {
+			win.mode &= ~MODE_BLINK;
+			tsetdirtattr(ATTR_BLINK);
+		}
+		if (!initial) xrequestframe();
 	}
 	for (int i = 0; i < LEN(dc.base); ++i) {
 		char key[24];
@@ -1088,8 +1099,8 @@ xclear(int x1, int y1, int x2, int y2)
 void
 xhints(void)
 {
-	XClassHint class = {opt_name ? opt_name : termname,
-	                    opt_class ? opt_class : termname};
+	XClassHint class = {opt_name ? opt_name : "st-256color",
+	                    opt_class ? opt_class : "st-256color"};
 	XWMHints wm = {.flags = InputHint, .input = 1};
 	XSizeHints *sizeh;
 
@@ -1455,6 +1466,7 @@ xinit(int cols, int rows)
 	XrmInitialize();
 	XSelectInput(xw.dpy, RootWindow(xw.dpy, 0), PropertyChangeMask);
 	xresources(1);
+	xresetcursor();
 	usedfont = (opt_font == NULL)? font : opt_font;
 	xloadfonts(usedfont, 0);
 
@@ -2123,7 +2135,7 @@ xdrawcursor(int cx, int cy, Glyph g, int moved)
 	}
 	if (IS_SET(MODE_HIDE))
 		return;
-	if (blinktimeout && IS_SET(MODE_FOCUSED) &&
+	if (blink.interval && IS_SET(MODE_FOCUSED) &&
 	    (win.cursor <= 1 || win.cursor == 3 || win.cursor == 5)) {
 		blink.cursor = 1;
 		if (moved) {
@@ -2859,11 +2871,11 @@ present(double now)
 	XFlush(xw.dpy);
 	nextframe = now + interval;
 	if (!blink.cursor) blink.cursoroff = 0;
-	blink.text = blinktimeout && tattrset(ATTR_BLINK);
+	blink.text = blink.interval && tattrset(ATTR_BLINK);
 	if (!blink.text && !blink.cursor)
 		blink.due = 0;
 	else if (!blink.due)
-		blink.due = now + blinktimeout;
+		blink.due = now + blink.interval;
 }
 
 int
@@ -3008,7 +3020,7 @@ run(int ptyfd)
 				tsetdirtattr(ATTR_BLINK);
 			}
 			if (blink.cursor) blink.cursoroff ^= 1;
-			blink.due = now + blinktimeout;
+			blink.due = now + blink.interval;
 			xrequestframe();
 		}
 		present(now);
@@ -3042,7 +3054,6 @@ main(int argc, char *argv[])
 {
 	xw.l = xw.t = 0;
 	xw.isfixed = False;
-	xresetcursor();
 
 	ARGBEGIN {
 	case 'a':

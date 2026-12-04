@@ -3,19 +3,11 @@
 Use the excellent tool of [utmp](https://git.suckless.org/utmp/) for this task.
 
 
-## Some _random program_ complains that st is unknown/not recognised/unsupported/whatever!
+## A program reports an unknown terminal. What should I check?
 
-It means that st doesn’t have any terminfo entry on your system. Chances are
-you did not `make install`. If you just want to test it without installing it,
-you can manually run `tic -sx st.info`.
-
-
-## Nothing works, and nothing is said about an unknown terminal!
-
-* Some programs just assume they’re running in xterm i.e. they don’t rely on
-  terminfo. What you see is the current state of the “xterm compliance”.
-* Some programs don’t complain about the lacking st description and default to
-  another terminal. In that case see the question about terminfo.
+Run `infocmp xterm-256color` where the program runs. This build uses the
+system xterm-256color entry; on a minimal host it may be necessary to install
+the distribution's standard terminal database.
 
 
 ## How do I scroll back up?
@@ -38,15 +30,7 @@ have to modify the value of utmp and scroll variables.
 Unmodified Insert and Delete send CSI 2~ and CSI 3~, respectively. Home,
 End and the arrow keys use SS3 in application cursor mode and CSI otherwise.
 Modified navigation and function keys use xterm's modifier parameter.
-Applications using terminfo should install the matching st.info and use
-smkx/rmkx to enter/leave application keypad and cursor modes.
-
-
-## How can I use meta in 8bit mode?
-
-St supports meta in 8bit mode, but the default terminfo entry doesn't
-use this capability. If you want it, you have to use the 'st-meta' value
-in TERM.
+Applications can use smkx/rmkx to enter/leave application keypad and cursor modes.
 
 
 ## I cannot compile st in OpenBSD

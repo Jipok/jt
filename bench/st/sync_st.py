@@ -194,6 +194,16 @@ def cursor_blink(lib,sock,cw,ch,pid):
     wait(cell(10),7);wait(cell(5),7)
     sock.send(b'\x1bc');assert sock.recv(64)==ESC+b'?2026;2$y'
     frame(b'X'+at(2,3));quiet('reset',default)
+
+    # Reload while both the text and the application-selected bar are invisible.
+    from theme_st import load
+    load('st.blinktimeout: 200\n')
+    frame(at(2,5)+b'X '+ESC+b'5mX'+ESC+b'0m'+at(2,3)+ESC+b'5 q')
+    wait(bare);wait(cell(10),7)
+    load('st.blinktimeout: 0\nst.cursorshape: 2\n')
+    wait(cell(5),7);quiet('xrdb_off',refs[6])
+    assert cell(7)==cell(5)
+    load('');wait(bare);wait(refs[6])
     return dict(idle_damage_and_switches=idle)
 
 

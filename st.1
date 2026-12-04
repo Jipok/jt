@@ -32,7 +32,7 @@ is a simple terminal emulator.
 disable alternate screens in terminal
 .TP
 .BI \-c " class"
-defines the window class (default $TERM).
+defines the window class (default st-256color).
 .TP
 .BI \-f " font"
 defines the
@@ -49,7 +49,7 @@ for further details.
 will fixate the position given with the -g option.
 .TP
 .BI \-n " name"
-defines the window instance name (default $TERM).
+defines the window instance name (default st-256color).
 .TP
 .BI \-o " iofile"
 writes all the I/O to
@@ -162,7 +162,12 @@ change the font.
 X resources are read on startup. The default resource instance is st and
 class is St; override these with \-n and \-c. Use st.font (\-f wins),
 st.borderpx, st.centergrid (0 by default, 1 to center), st.cwscale, st.chscale and st.historyrows
-for new windows. Palette keys st.color0 through st.color15, st.foreground,
+for new windows. st.cursorshape sets the initial and reset cursor style:
+1/2 for a blinking/steady block, 3/4 for an underline, 5/6 for a bar.
+Changing it does not override the cursor in an existing window.
+st.blinktimeout is the interval in milliseconds for blinking text and cursor
+styles (default 800). It updates live; 0 stops blinking in the visible phase.
+Palette keys st.color0 through st.color15, st.foreground,
 st.background and st.cursorColor also update in running windows when xrdb
 changes RESOURCE_MANAGER. An OSC color override lasts until the application
 resets it; the reset restores the current theme. Packaged examples are in

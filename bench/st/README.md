@@ -50,7 +50,7 @@ python3 xserver.py xvfb --suite st -- --binary ../st --scenes links --width 180 
 python3 xserver.py xvfb --suite st -- --binary ../st --scenes sync --repeat 2
 # Strict Kitty Keyboard: flags, actual repeat/release, modifiers and XIM text for ordinary keys.
 python3 xserver.py xvfb --suite st -- --binary ../st --scenes keyboard --require-kitty --repeat 2
-# Real Neovim and tmux, without user config; also needs util-linux script and ncurses tic.
+# Real Neovim and tmux, without user config; also needs util-linux script.
 # Set BENCH_NVIM to a specific Neovim binary if needed. Set BENCH_KITTEN to also test
 # decoding the base key and using a physical Ctrl+D shortcut with only a Russian layout.
 python3 xserver.py xvfb --suite st -- --binary ../st --scenes keyboard-apps --repeat 2

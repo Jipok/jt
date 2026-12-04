@@ -92,9 +92,6 @@ def measure(args, lib, creds, env):
         root = Path(tmp)
         if creds:
             os.chown(root, creds['user'], creds['group'])
-        env['TERMINFO'] = str(root/'terminfo')
-        sp.run(['tic', '-x', '-o', env['TERMINFO'], str(Path(__file__).resolve().parents[2]/'st.info')],
-               env=env, check=True, **creds)
         for mode in ('direct', 'tmux-default', 'tmux-extended'):
             path = root/mode
             path.mkdir()
@@ -109,7 +106,7 @@ def measure(args, lib, creds, env):
             cfg = path/'tmux.conf'
             cfg.write_text('set -g default-terminal tmux-256color\n' + (
                 'set -s extended-keys on\nset -s extended-keys-format csi-u\n'
-                "set -as terminal-features ',st-256color:extkeys'\n" if mode == 'tmux-extended' else ''))
+                "set -as terminal-features ',xterm-256color:extkeys'\n" if mode == 'tmux-extended' else ''))
             cmd = inner if mode == 'direct' else recorded(
                 [*tmux, '-f', cfg, 'new-session', shlex.join(inner)], path/'tmux')
             p = sp.Popen([args.binary, '-g', '80x24', '-f', args.font, '-e', *cmd],

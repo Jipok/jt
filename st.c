@@ -822,6 +822,7 @@ execsh(char *cmd, char **args)
 		die("setenv SHELL: %s\n", strerror(errno));
 	setenv("HOME", pw->pw_dir, 1);
 	setenv("TERM", termname, 1);
+	setenv("COLORTERM", "truecolor", 1);
 
 	signal(SIGCHLD, SIG_DFL);
 	signal(SIGHUP, SIG_DFL);
@@ -2130,6 +2131,32 @@ osc_color_response(int num, int index, int is_osc4)
 	}
 }
 
+static int
+sgrreportcolor(char *p, int op, uint32_t c)
+{
+	if (IS_TRUECOL(c))
+		return sprintf(p, ";%d:2::%u:%u:%u", op, (c >> 16) & 255, (c >> 8) & 255, c & 255);
+	return sprintf(p, ";%d:5:%u", op, c);
+}
+
+static void
+sgrreport(void)
+{
+	const Glyph *g = &term.c.attr;
+	/* Fixed flags and three colors of at most 18 bytes each. */
+	char buf[96] = "\033P1$r0", *p = buf + strlen(buf);
+	static const ushort flags[] = {ATTR_BOLD, ATTR_FAINT, ATTR_ITALIC, 0,
+	                              ATTR_BLINK, 0, ATTR_REVERSE, ATTR_INVISIBLE, ATTR_STRUCK};
+	for (size_t i = 0; i < LEN(flags); ++i)
+		if (g->mode & flags[i]) p += sprintf(p, ";%zu", i+1);
+	if (g->mode & ATTR_ULMASK) p += sprintf(p, ";4:%d", (g->mode & ATTR_ULMASK) / ATTR_UNDERLINE);
+	if (g->fg != defaultfg) p += sgrreportcolor(p, 38, g->fg);
+	if (g->bg != defaultbg) p += sgrreportcolor(p, 48, g->bg);
+	if (g->ul) p += sgrreportcolor(p, 58, g->ul-1);
+	memcpy(p, "m\033\\", 3);
+	ttywrite(buf, p-buf+3, 0);
+}
+
 void
 strhandle(void)
 {
@@ -2142,26 +2169,29 @@ strhandle(void)
 	};
 
 	term.esc &= ~(ESC_STR_END|ESC_STR);
-	strparse();
-	par = (narg = strescseq.narg) ? atoi(strescseq.args[0]) : 0;
-
+	/* Inspect the complete request before strparse splits it at semicolons. */
+	if (strescseq.type == 'P') {
+		if (strescseq.len >= 2 && !memcmp(strescseq.buf, "$q", 2)) {
+			if (strescseq.len == 3 && strescseq.buf[2] == 'm') sgrreport();
+			else ttywrite("\033P0$r\033\\", 7, 0);
+		}
+		return;
+	}
+	strescseq.buf[strescseq.len] = '\0';
 	switch (strescseq.type) {
 	case ']': /* OSC -- Operating System Command */
-		switch (par) {
-		case 0:
-			if (narg > 1) {
-				xsettitle(strescseq.args[1]);
-				xseticontitle(strescseq.args[1]);
+		par = atoi(strescseq.buf);
+		if (BETWEEN(par, 0, 2)) {
+			/* Everything after the first separator is literal title text. */
+			if ((p = strchr(strescseq.buf, ';'))) {
+				if (par != 1) xsettitle(p + 1);
+				if (par != 2) xseticontitle(p + 1);
 			}
 			return;
-		case 1:
-			if (narg > 1)
-				xseticontitle(strescseq.args[1]);
-			return;
-		case 2:
-			if (narg > 1)
-				xsettitle(strescseq.args[1]);
-			return;
+		}
+		strparse();
+		narg = strescseq.narg;
+		switch (par) {
 		case 52: /* Write CLIPBOARD only; never answer read requests. */
 			if (narg == 3 && (!*strescseq.args[1] || strchr(strescseq.args[1], 'c')) &&
 			    strcmp(strescseq.args[2], "?") && (dec = base64dec(strescseq.args[2])))
@@ -2227,9 +2257,8 @@ strhandle(void)
 		}
 		break;
 	case 'k': /* old title set compatibility */
-		xsettitle(strescseq.args[0]);
+		xsettitle(strescseq.buf);
 		return;
-	case 'P': /* DCS -- Device Control String */
 	case '_': /* APC -- Application Program Command */
 	case '^': /* PM -- Privacy Message */
 		return;
@@ -2246,7 +2275,6 @@ strparse(void)
 	char *p = strescseq.buf;
 
 	strescseq.narg = 0;
-	strescseq.buf[strescseq.len] = '\0';
 
 	if (*p == '\0')
 		return;
