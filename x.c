@@ -278,25 +278,24 @@ static char **opt_cmd  = NULL;
 static char *opt_embed = NULL;
 static char *opt_font  = NULL;
 static char *opt_io    = NULL;
-static char *opt_line  = NULL;
 static char *opt_name  = NULL;
 static char *opt_title = NULL;
 
 static uint buttons; /* bit field of pressed buttons */
 
 void
+xsetclipboard(char *text)
+{
+	Atom clipboard = XInternAtom(xw.dpy, "CLIPBOARD", False);
+	free(xsel.clipboard);
+	xsel.clipboard = text;
+	XSetSelectionOwner(xw.dpy, clipboard, xw.win, CurrentTime);
+}
+
+void
 clipcopy(const Arg *dummy)
 {
-	Atom clipboard;
-
-	free(xsel.clipboard);
-	xsel.clipboard = NULL;
-
-	if (xsel.primary != NULL) {
-		xsel.clipboard = xstrdup(xsel.primary);
-		clipboard = XInternAtom(xw.dpy, "CLIPBOARD", 0);
-		XSetSelectionOwner(xw.dpy, clipboard, xw.win, CurrentTime);
-	}
+	if (xsel.primary) xsetclipboard(xstrdup(xsel.primary));
 }
 
 void
@@ -510,6 +509,12 @@ bpress(XEvent *e)
 		return;
 	}
 
+	/* Leave the alternate screen's wheel bindings to mouseaction. */
+	if ((btn == Button4 || btn == Button5) &&
+	    match(XK_NO_MOD, e->xbutton.state & ~forcemousemod) &&
+	    thistoryscroll(btn == Button4 ? 3 : -3))
+		return;
+
 	if (mouseaction(e, 0))
 		return;
 
@@ -644,12 +649,6 @@ selnotify(XEvent *e)
 }
 
 void
-xclipcopy(void)
-{
-	clipcopy(NULL);
-}
-
-void
 selclear_(XEvent *e)
 {
 	selclear();
@@ -725,12 +724,6 @@ setsel(char *str, Time t)
 	XSetSelectionOwner(xw.dpy, XA_PRIMARY, xw.win, t);
 	if (XGetSelectionOwner(xw.dpy, XA_PRIMARY) != xw.win)
 		selclear();
-}
-
-void
-xsetsel(char *str)
-{
-	setsel(str, CurrentTime);
 }
 
 void
@@ -1285,7 +1278,6 @@ xicdestroy(XIC xim, XPointer client, XPointer call)
 int
 xinit(int cols, int rows)
 {
-	int ptyfd = -1;
 	XGCValues gcvalues;
 	Cursor cursor;
 	Window parent, root;
@@ -1304,10 +1296,8 @@ xinit(int cols, int rows)
 			CWOverrideRedirect, &hidden);
 	/* Give the child a usable WINDOWID before loading fonts. */
 	xsetenv();
-	if (!opt_line) {
-		XSync(xw.dpy, False);
-		ptyfd = ttynew(opt_line, shell, opt_io, opt_cmd);
-	}
+	XSync(xw.dpy, False);
+	int ptyfd = ttynew(shell, opt_io, opt_cmd);
 
 	/* font */
 	if (!FcInit())
@@ -2624,10 +2614,8 @@ run(int ptyfd)
 		}
 	} while (ev.type != MapNotify);
 
-	if (pty.fd < 0)
-		pty.fd = ttynew(opt_line, shell, opt_io, opt_cmd);
 #ifdef __OpenBSD__
-	if (ptyfd >= 0 && pledge("stdio rpath tty proc", NULL) == -1)
+	if (pledge("stdio rpath tty proc", NULL) == -1)
 		die("pledge\n");
 #endif
 	cresize(w, h);
@@ -2728,11 +2716,7 @@ usage(void)
 	die("usage: %s [-aiv] [-c class] [-f font] [-g geometry]"
 	    " [-n name] [-o file]\n"
 	    "          [-T title] [-t title] [-w windowid]"
-	    " [[-e] command [args ...]]\n"
-	    "       %s [-aiv] [-c class] [-f font] [-g geometry]"
-	    " [-n name] [-o file]\n"
-	    "          [-T title] [-t title] [-w windowid] -l line"
-	    " [stty_args ...]\n", argv0, argv0);
+	    " [[-e] command [args ...]]\n", argv0);
 }
 
 int
@@ -2766,9 +2750,6 @@ main(int argc, char *argv[])
 	case 'o':
 		opt_io = EARGF(usage());
 		break;
-	case 'l':
-		opt_line = EARGF(usage());
-		break;
 	case 'n':
 		opt_name = EARGF(usage());
 		break;
@@ -2799,7 +2780,7 @@ run:
 		opt_cmd = argv;
 
 	if (!opt_title)
-		opt_title = (opt_line || !opt_cmd) ? "st" : opt_cmd[0];
+		opt_title = opt_cmd ? opt_cmd[0] : "st";
 
 	setlocale(LC_CTYPE, "");
 	XSetLocaleModifiers("");

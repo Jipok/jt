@@ -13,7 +13,6 @@
 #include <sys/select.h>
 #include <sys/types.h>
 #include <sys/wait.h>
-#include <termios.h>
 #include <unistd.h>
 #include <wchar.h>
 
@@ -170,7 +169,6 @@ typedef struct {
 } STREscape;
 
 static void execsh(char *, char **);
-static void stty(char **);
 static void sigchld(int);
 static void ttywriteraw(const char *, size_t);
 
@@ -229,7 +227,6 @@ static char utf8encodebyte(Rune, size_t);
 static size_t utf8validate(Rune *, size_t);
 
 static char *base64dec(const char *);
-static char base64dec_getc(const char **);
 
 static ssize_t xwrite(int, const char *, size_t);
 
@@ -365,50 +362,30 @@ utf8validate(Rune *u, size_t i)
 	return i;
 }
 
-char
-base64dec_getc(const char **src)
-{
-	while (**src && !isprint((unsigned char)**src))
-		(*src)++;
-	return **src ? *((*src)++) : '=';  /* emulate padding if string ends */
-}
-
 char *
 base64dec(const char *src)
 {
-	size_t in_len = strlen(src);
-	char *result, *dst;
-	static const char base64_digits[256] = {
-		[43] = 62, 0, 0, 0, 63, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
-		0, 0, 0, -1, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
-		13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 0, 0, 0, 0,
-		0, 0, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39,
-		40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51
-	};
-
-	if (in_len % 4)
-		in_len += 4 - (in_len % 4);
-	result = dst = xmalloc(in_len / 4 * 3 + 1);
-	while (*src) {
-		int a = base64_digits[(unsigned char) base64dec_getc(&src)];
-		int b = base64_digits[(unsigned char) base64dec_getc(&src)];
-		int c = base64_digits[(unsigned char) base64dec_getc(&src)];
-		int d = base64_digits[(unsigned char) base64dec_getc(&src)];
-
-		/* invalid input. 'a' can be -1, e.g. if src is "\n" (c-str) */
-		if (a == -1 || b == -1)
-			break;
-
-		*dst++ = (a << 2) | ((b & 0x30) >> 4);
-		if (c == -1)
-			break;
-		*dst++ = ((b & 0x0f) << 4) | ((c & 0x3c) >> 2);
-		if (d == -1)
-			break;
-		*dst++ = ((c & 0x03) << 6) | d;
+	static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	char *text = xmalloc(strlen(src) / 4 * 3 + 3), *dst = text;
+	unsigned acc = 0, bits = 0;
+	for (; *src && *src != '='; ++src) {
+		const char *digit = strchr(alphabet, *src);
+		if (!digit) goto invalid;
+		acc = (acc << 6) | (digit - alphabet);
+		bits += 6;
+		if (bits >= 8) {
+			bits -= 8;
+			if (!(*dst++ = acc >> bits)) goto invalid; /* X selection is text */
+			acc &= (1u << bits) - 1;
+		}
 	}
+	size_t pad = strspn(src, "=");
+	if (src[pad] || bits == 6 || acc || (pad && pad != bits/2)) goto invalid;
 	*dst = '\0';
-	return result;
+	return text;
+invalid:
+	free(text);
+	return NULL;
 }
 
 void
@@ -481,24 +458,29 @@ clearhistory(void)
 }
 
 int
+thistoryscroll(int lines)
+{
+	if (IS_SET(MODE_ALTSCREEN)) return 0;
+	int y = term.hist.offset + lines;
+	LIMIT(y, 0, term.hist.len);
+	if (y != term.hist.offset) {
+		term.hist.offset = y;
+		tfulldirt();
+		xrequestframe();
+	}
+	return 1;
+}
+
+int
 thistorypage(int dir)
 {
-	if (IS_SET(MODE_ALTSCREEN) || historyrows <= 0) return 0;
-	int y = term.hist.offset + dir * MAX(term.row-1, 1);
-	term.hist.offset = LIMIT(y, 0, term.hist.len);
-	tfulldirt();
-	xrequestframe();
-	return 1;
+	return historyrows > 0 && thistoryscroll(dir * MAX(term.row-1, 1));
 }
 
 void
 thistorybottom(void)
 {
-	if (viewoffset()) {
-		term.hist.offset = 0;
-		tfulldirt();
-		xrequestframe();
-	}
+	if (viewoffset()) thistoryscroll(-term.hist.offset);
 }
 
 int
@@ -765,7 +747,6 @@ die(const char *errstr, ...)
 void
 execsh(char *cmd, char **args)
 {
-	char *sh, *prog, *arg;
 	const struct passwd *pw;
 
 	errno = 0;
@@ -776,30 +757,13 @@ execsh(char *cmd, char **args)
 			die("who are you?\n");
 	}
 
-	if ((sh = getenv("SHELL")) == NULL)
-		sh = (pw->pw_shell[0]) ? pw->pw_shell : cmd;
-
-	if (args) {
-		prog = args[0];
-		arg = NULL;
-	} else if (scroll) {
-		prog = scroll;
-		arg = utmp ? utmp : sh;
-	} else if (utmp) {
-		prog = utmp;
-		arg = NULL;
-	} else {
-		prog = sh;
-		arg = NULL;
-	}
-	DEFAULT(args, ((char *[]) {prog, arg, NULL}));
-
 	unsetenv("COLUMNS");
 	unsetenv("LINES");
 	unsetenv("TERMCAP");
 	setenv("LOGNAME", pw->pw_name, 1);
 	setenv("USER", pw->pw_name, 1);
-	setenv("SHELL", sh, 1);
+	if (setenv("SHELL", pw->pw_shell[0] ? pw->pw_shell : cmd, 0) < 0)
+		die("setenv SHELL: %s\n", strerror(errno));
 	setenv("HOME", pw->pw_dir, 1);
 	setenv("TERM", termname, 1);
 
@@ -810,7 +774,9 @@ execsh(char *cmd, char **args)
 	signal(SIGTERM, SIG_DFL);
 	signal(SIGALRM, SIG_DFL);
 
-	execvp(prog, args);
+	char *fallback[] = {utmp ? utmp : getenv("SHELL"), NULL};
+	if (!args) args = fallback;
+	execvp(args[0], args);
 	_exit(1);
 }
 
@@ -838,32 +804,8 @@ sigchld(int a)
 	_exit(0);
 }
 
-void
-stty(char **args)
-{
-	char cmd[_POSIX_ARG_MAX], **p, *q, *s;
-	size_t n, siz;
-
-	if ((n = strlen(stty_args)) > sizeof(cmd)-1)
-		die("incorrect stty parameters\n");
-	memcpy(cmd, stty_args, n);
-	q = cmd + n;
-	siz = sizeof(cmd) - n;
-	for (p = args; p && (s = *p); ++p) {
-		if ((n = strlen(s)) > siz-1)
-			die("stty parameter length too long\n");
-		*q++ = ' ';
-		memcpy(q, s, n);
-		q += n;
-		siz -= n + 1;
-	}
-	*q = '\0';
-	if (system(cmd) != 0)
-		perror("Couldn't call stty");
-}
-
 int
-ttynew(const char *line, char *cmd, const char *out, char **args)
+ttynew(char *cmd, const char *out, char **args)
 {
 	int m, s;
 
@@ -875,15 +817,6 @@ ttynew(const char *line, char *cmd, const char *out, char **args)
 			fprintf(stderr, "Error opening %s:%s\n",
 				out, strerror(errno));
 		}
-	}
-
-	if (line) {
-		if ((cmdfd = open(line, O_RDWR)) < 0)
-			die("open line '%s' failed: %s\n",
-			    line, strerror(errno));
-		dup2(cmdfd, 0);
-		stty(args);
-		return cmdfd;
 	}
 
 	/* seems to work fine on linux, openbsd and freebsd */
@@ -1001,11 +934,7 @@ ttywriteraw(const char *s, size_t n)
 			die("select failed: %s\n", strerror(errno));
 		}
 		if (FD_ISSET(cmdfd, &wfd)) {
-			/*
-			 * Only write the bytes written by ttywrite() or the
-			 * default of 256. This seems to be a reasonable value
-			 * for a serial line. Bigger values might clog the I/O.
-			 */
+			/* Bound each write so the PTY can be drained between chunks. */
 			if ((r = write(cmdfd, s, (n < lim)? n : lim)) < 0)
 				goto write_error;
 			if (r < n) {
@@ -2122,16 +2051,10 @@ strhandle(void)
 			if (narg > 1)
 				xsettitle(strescseq.args[1]);
 			return;
-		case 52: /* manipulate selection data */
-			if (narg > 2 && allowwindowops) {
-				dec = base64dec(strescseq.args[2]);
-				if (dec) {
-					xsetsel(dec);
-					xclipcopy();
-				} else {
-					fprintf(stderr, "erresc: invalid base64\n");
-				}
-			}
+		case 52: /* Write CLIPBOARD only; never answer read requests. */
+			if (narg == 3 && (!*strescseq.args[1] || strchr(strescseq.args[1], 'c')) &&
+			    strcmp(strescseq.args[2], "?") && (dec = base64dec(strescseq.args[2])))
+				xsetclipboard(dec);
 			return;
 		case 10: /* set dynamic VT100 text foreground color */
 		case 11: /* set dynamic VT100 text background color */
@@ -2261,13 +2184,6 @@ strreset(void)
 		.buf = xrealloc(strescseq.buf, STR_BUF_SIZ),
 		.siz = STR_BUF_SIZ,
 	};
-}
-
-void
-sendbreak(const Arg *arg)
-{
-	if (tcsendbreak(cmdfd, 0))
-		perror("Error sending break");
 }
 
 void

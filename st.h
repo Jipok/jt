@@ -87,7 +87,6 @@ void draw(void);
 
 void printscreen(const Arg *);
 void printsel(const Arg *);
-void sendbreak(const Arg *);
 void toggleprinter(const Arg *);
 
 enum keyflags {
@@ -102,6 +101,7 @@ enum keyflags {
 #define ISBRAILLE(u) (((u) >> 8) == 0x28)
 int tbrailleneighbor(int, int);
 int tkeyflags(void);
+int thistoryscroll(int);
 int thistorypage(int);
 void thistorybottom(void);
 int tattrset(int);
@@ -109,7 +109,7 @@ void tnew(int, int);
 void tresize(int, int);
 void tsetdirtattr(int);
 void ttyhangup(void);
-int ttynew(const char *, char *, const char *, char **);
+int ttynew(char *, const char *, char **);
 size_t ttyread(void);
 void ttyresize(int, int);
 void ttywrite(const char *, size_t, int);
@@ -132,13 +132,10 @@ char *xstrdup(const char *);
 
 /* config.h globals */
 extern char *utmp;
-extern char *scroll;
-extern char *stty_args;
 extern char *vtiden;
 extern wchar_t *worddelimiters;
 extern int historyrows;
 extern int allowaltscreen;
-extern int allowwindowops;
 extern char *termname;
 extern unsigned int tabspaces;
 extern unsigned int defaultfg;

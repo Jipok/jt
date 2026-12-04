@@ -93,6 +93,16 @@ def test(args,scene,rep):
             check(lib,conn,cw,ch);conn.send(b'exit')
             if p.wait(4)!=0:raise RuntimeError('sync workload exited unsuccessfully')
             return dict(type='trial',scene=scene,rep=rep,sync_verified=True)
+        if scene=='wheel':
+            from history_st import check_wheel
+            check_wheel(lib,conn,cw,ch,rows);conn.send(b'exit')
+            if p.wait(4)!=0:raise RuntimeError('wheel workload exited unsuccessfully')
+            return dict(type='trial',scene=scene,rep=rep,wheel_verified=True)
+        if scene=='clipboard':
+            from clipboard_st import check
+            check(conn,cw,ch);conn.send(b'exit')
+            if p.wait(4)!=0:raise RuntimeError('clipboard workload exited unsuccessfully')
+            return dict(type='trial',scene=scene,rep=rep,clipboard_verified=True)
         if scene=='file-drop':
             from dnd_st import check
             check(conn,cred,env,cw,ch);conn.send(b'exit')
@@ -183,7 +193,7 @@ def test(args,scene,rep):
 
 def main():
     clean=os.getenv('BENCH_CLEAN_LATENCY')=='1'
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--binary',type=Path,required=True);ap.add_argument('--scenes',nargs='+',choices=SCENES+('theme','underline-ink','underline-rows','file-drop','cyrillic-digit','shade-grid','round-frames','double-grid','frame-grid','braille-wave','cava-60','cava-120','keyboard','keyboard-apps','sync','bulk-log','bulk-input','history-input','history-subcell','history-drag','history-anchor'),default=['input','input-stream'] if clean else list(SCENES))
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--binary',type=Path,required=True);ap.add_argument('--scenes',nargs='+',choices=SCENES+('wheel','clipboard','theme','underline-ink','underline-rows','file-drop','cyrillic-digit','shade-grid','round-frames','double-grid','frame-grid','braille-wave','cava-60','cava-120','keyboard','keyboard-apps','sync','bulk-log','bulk-input','history-input','history-subcell','history-drag','history-anchor'),default=['input','input-stream'] if clean else list(SCENES))
     for k,v in [('width',2560),('height',1440),('hz',60),('repeat',3),('keys',50),('seed',42)]:ap.add_argument('--'+k,type=int,default=v)
     ap.add_argument('--frame-hz',type=int,default=120,help='terminal cap (ST_FRAME_HZ); 0 tests RandR auto, independent of producer Hz')
     ap.add_argument('--startup-style',choices=('regular','bold','italic','bolditalic'),default='regular',help='font used in the first visible shell prompt')

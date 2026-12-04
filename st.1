@@ -18,35 +18,11 @@ st \- simple terminal
 .IR title ]
 .RB [ \-t
 .IR title ]
-.RB [ \-l
-.IR line ]
 .RB [ \-w
 .IR windowid ]
 .RB [[ \-e ]
 .IR command
 .RI [ arguments ...]]
-.PP
-.B st
-.RB [ \-aiv ]
-.RB [ \-c
-.IR class ]
-.RB [ \-f
-.IR font ]
-.RB [ \-g
-.IR geometry ]
-.RB [ \-n
-.IR name ]
-.RB [ \-o
-.IR iofile ]
-.RB [ \-T
-.IR title ]
-.RB [ \-t
-.IR title ]
-.RB [ \-w
-.IR windowid ]
-.RB \-l
-.IR line
-.RI [ stty_args ...]
 .SH DESCRIPTION
 .B st
 is a simple terminal emulator.
@@ -91,26 +67,6 @@ defines the window title (default 'st').
 embeds st within the window identified by
 .I windowid
 .TP
-.BI \-l " line"
-use a tty
-.I line
-instead of a pseudo terminal.
-.I line
-should be a (pseudo-)serial device (e.g. /dev/ttyS0 on Linux for serial port
-0).
-When this flag is given
-remaining arguments are used as flags for
-.BR stty(1).
-By default st initializes the serial line to 8 bits, no parity, 1 stop bit
-and a 38400 baud rate. The speed is set by appending it as last argument
-(e.g. 'st -l /dev/ttyS0 115200'). Arguments before the last one are
-.BR stty(1)
-flags. If you want to set odd parity on 115200 baud use for example 'st -l
-/dev/ttyS0 parenb parodd 115200'. Set the number of bits by using for
-example 'st -l /dev/ttyS0 cs7 115200'. See
-.BR stty(1)
-for more arguments and cases.
-.TP
 .B \-v
 prints version information to stderr, then exits.
 .TP
@@ -123,12 +79,13 @@ on the command line, as in xterm / rxvt.
 This option is only intended for compatibility,
 and all the remaining arguments are used as a command
 even without it.
+.SH EXAMPLES
+Run an external serial client in its own terminal window:
+.PP
+.EX
+st \-e picocom \-b 115200 /dev/ttyUSB0
+.EE
 .SH SHORTCUTS
-.TP
-.B Break
-Send a break in the serial line.
-Break key is obtained in PC keyboards
-pressing at the same time control and pause.
 .TP
 .B Ctrl-Print Screen
 Toggle if st should print to the
@@ -160,7 +117,10 @@ Copy the selected text to the clipboard selection.
 .B Ctrl-Shift-v
 Paste from the clipboard selection.
 .SH SCROLLBACK
-Shift-PageUp and Shift-PageDown browse saved rows of the main screen.
+On the main screen the mouse wheel scrolls three rows per notch;
+Shift-PageUp and Shift-PageDown scroll by a page. Applications that enable
+mouse reporting receive the wheel normally. Hold Shift to browse the main
+screen history instead.
 Typing a key for the application returns to live output. The alternate screen
 has no saved history and receives the page keys normally. The historyrows
 setting limits retained rows (default 2000); 0 disables history.
@@ -176,7 +136,7 @@ unlisted outputs share the regular font and zoom. Refresh rate alone does not
 change the font.
 X resources are read on startup. The default resource instance is st and
 class is St; override these with \-n and \-c. Use st.font (\-f wins),
-st.borderpx, st.centergrid (0 or 1), st.cwscale, st.chscale and st.historyrows
+st.borderpx, st.centergrid (0 by default, 1 to center), st.cwscale, st.chscale and st.historyrows
 for new windows. Palette keys st.color0 through st.color15, st.foreground,
 st.background and st.cursorColor also update in running windows when xrdb
 changes RESOURCE_MANAGER. An OSC color override lasts until the application
@@ -190,8 +150,7 @@ See the LICENSE file for the terms of redistribution.
 .SH SEE ALSO
 .BR tabbed (1),
 .BR utmp (1),
-.BR stty (1),
-.BR scroll (1)
+.BR picocom (1)
 .SH BUGS
 See the TODO file in the distribution.
 

@@ -53,6 +53,47 @@ def child(sock, cols, rows):
             else:raise RuntimeError(f'unexpected command {cmd!r}')
 
 
+def check_wheel(lib,sock,cw,ch,rows):
+    """Compare the bottom visible row and PTY input after real wheel events."""
+    from Xlib import X, display
+    from Xlib.ext import xtest
+    d=display.Display()
+    def read():return bytes.fromhex(json.loads(sock.recv(8192)))
+    def write(data):
+        sock.send(b'write:'+data+ESC+b'5n');assert sock.recv(16)==b'listening'
+        assert read()==ESC+b'0n'
+    def wheel(btn,want=b''):
+        sock.send(b'read');assert sock.recv(16)==b'listening'
+        xtest.fake_input(d,X.ButtonPress,btn);xtest.fake_input(d,X.ButtonRelease,btn);d.sync()
+        got=read();assert got==want,(btn,got,want)
+    try:
+        target=d.get_input_focus().focus;h=target.get_wm_normal_hints()
+        x=h.base_width//2+cw//2;y=h.base_height//2+ch//2
+        target.warp_pointer(x,y);d.sync()
+        def bottom(i):
+            end=time.monotonic()+1
+            while lib.sample(x,y+(rows-1)*ch)!=0xad0000+i:
+                if time.monotonic()>=end:raise AssertionError(f'expected bottom row {i}')
+                time.sleep(.002)
+        write(ESC+b'?25l'+at(rows,1)+tag(0));bottom(0);wheel(4)
+        for i in range(1,8):write(b'\r\n'+tag(i))
+        bottom(7)
+        for btn,row in [(4,4),(4,1),(4,0),(4,0),(5,3),(5,6),(5,7),(5,7)]:
+            wheel(btn);bottom(row)
+        for alt in (False,True):
+            if alt:
+                write(ESC+b'?1049h');wheel(4,b'\031');wheel(5,b'\005')
+            write(ESC+b'?1000h'+ESC+b'?1006h')
+            wheel(4,ESC+b'<64;1;1M');wheel(5,ESC+b'<65;1;1M')
+            if not alt:
+                lib.key_state(b'Shift_L',1)
+                try:wheel(4);bottom(4);wheel(5);bottom(7)
+                finally:lib.key_state(b'Shift_L',0)
+            write(ESC+b'?1000l'+ESC+b'?1006l')
+        write(ESC+b'?1049l');bottom(7)
+    finally:d.close()
+
+
 def measure(args,lib,fd,sock,pid,grid,scene):
     from metrics import cpu, pss_kib
     cw,ch=json.loads(sock.recv(64));cols,rows=grid;w,h=args.width,args.height
