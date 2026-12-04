@@ -40,5 +40,5 @@ int xsetcursor(int);
 void xsetmode(int, unsigned int);
 void xsetpointermotion(int);
 void xsetsel(char *);
-int xstartdraw(const int *, int);
+int xstartdraw(int *, int);
 void xximspot(int, int);

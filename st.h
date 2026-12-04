@@ -96,6 +96,8 @@ enum keyflags {
 	KEY_FLAGS = KEY_DISAMBIGUATE | KEY_EVENTS | KEY_ALTERNATE | KEY_ALL | KEY_TEXT,
 };
 
+#define ISBRAILLE(u) (((u) >> 8) == 0x28)
+int tbrailleneighbor(int, int);
 int tkeyflags(void);
 int thistorypage(int);
 void thistorybottom(void);

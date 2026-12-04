@@ -40,6 +40,18 @@ copied(int x, int y, const char *expected)
 }
 
 static void
+boxdraw_copy(void)
+{
+	/* Soft wrap in the middle of the sample; selection must keep its UTF-8. */
+	const char *text = "╭─╮ ░▒▓ █ ⠋ ⣀⣿";
+	tnew(8, 4);
+	feed(text);
+	copied(5, 1, text);
+	feed("\033[2;6H\033[K");  /* Last Braille cell now has no neighbor. */
+	copied(4, 1, "╭─╮ ░▒▓ █ ⠋ ⣀");
+}
+
+static void
 delayed_wrap(void)
 {
 	tnew(4, 4);
@@ -222,6 +234,7 @@ int
 main(int argc, char **argv)
 {
 	const struct { const char *name; void (*run)(void); int needs_reflow; } cases[] = {
+		{"boxdraw/copy", boxdraw_copy, 0},
 		{"delayed-wrap/copy", delayed_wrap, 0}, {"wide-edge", wide_edge, 0},
 		{"scroll-region/IL/DL", scroll_region, 0}, {"alt/cursor", alt_roundtrip, 0},
 		{"scrollback/viewport/eviction", scrollback, 0},

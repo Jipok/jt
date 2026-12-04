@@ -439,6 +439,18 @@ lineat(int y)
 	return r->cells;
 }
 
+/* Use screen coordinates: a neighbor can be in scrollback, but not off-screen. */
+int
+tbrailleneighbor(int x, int y)
+{
+	int row = y - viewoffset();
+	Line line = lineat(row);
+	return (x > 0 && ISBRAILLE(line[x-1].u)) ||
+	       (x+1 < term.col && ISBRAILLE(line[x+1].u)) ||
+	       (y > 0 && ISBRAILLE(lineat(row-1)[x].u)) ||
+	       (y+1 < term.row && ISBRAILLE(lineat(row+1)[x].u));
+}
+
 /* Transfer ownership, recycling the evicted row as the new blank live row. */
 static Line
 archive(Line line)

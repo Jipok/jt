@@ -27,6 +27,12 @@ int grid_hints(int out[4]){
     out[0]=h.base_width;out[1]=h.base_height;out[2]=h.width_inc;out[3]=h.height_inc;
     return 1;
 }
+int rgb_rect(int x,int y,int w,int h,unsigned *out){
+    XImage *im=XGetImage(d,win,x,y,w,h,AllPlanes,ZPixmap);
+    if(!im)return 0;
+    for(int j=0;j<h;j++)for(int i=0;i<w;i++)*out++=XGetPixel(im,i,j)&0xffffff;
+    XDestroyImage(im);return 1;
+}
 void resize_window(int w,int h){width=w;height=h;XResizeWindow(d,win,w,h);XFlush(d);}
 void prepare(int w,int h){resize_window(w,h);XSetInputFocus(d,win,RevertToParent,CurrentTime);XDamageCreate(d,win,XDamageReportRawRectangles);XSync(d,False);rects=pixels=full=bursts=0;}
 int changes(void){int n=0;marker=0;while(XPending(d)){XEvent e;XNextEvent(d,&e);if(e.type!=event_base+XDamageNotify)continue;XDamageNotifyEvent *a=(void*)&e;if(a->drawable!=win)continue;if(!rects || (uint32_t)(a->timestamp-last_damage_ms)>3)bursts++;last_damage_ms=a->timestamp;n++;marker|=(a->area.x<=3 && a->area.y<=3 && 3<a->area.x+a->area.width && 3<a->area.y+a->area.height);rects++;pixels+=(uint64_t)a->area.width*a->area.height;full+=(a->area.width==width && a->area.height==height);}return n;}

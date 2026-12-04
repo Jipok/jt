@@ -230,7 +230,7 @@ static DC dc;
 /* Text layer of the backing pixmap, in visible (not history) coordinates. */
 static struct {
 	Line cells;
-	unsigned char *safe, *changed;
+	unsigned char *safe, *changed, *braille;
 	int cols, rows, bulk;
 	unsigned char ink[128]; /* measured reach + 1; 0 means unknown */
 } paint;
@@ -243,6 +243,8 @@ paintreset(int cols, int rows)
 	paint.cells = xrealloc(paint.cells, (size_t)cols * rows * sizeof(Glyph));
 	paint.changed = xrealloc(paint.changed, cols);
 	paint.safe = xrealloc(paint.safe, rows);
+	paint.braille = xrealloc(paint.braille, rows);
+	memset(paint.braille, 0, rows);
 	memset(paint.safe, 0, rows);
 }
 static XWindow xw;
@@ -1299,6 +1301,32 @@ xinit(int cols, int rows)
 	return ptyfd;
 }
 
+/* Left/right/up/down arms; high bits mark heavy strokes, or paired rails at U+2550..256C. */
+static const uchar linearms[128] = {
+	0x03,0x33,0x0c,0xcc, [0x0c] = 0x0a,0x2a,0x8a,0xaa,
+	0x09,0x19,0x89,0x99,0x06,0x26,0x46,0x66, /* ┐┑┒┓└┕┖┗ */
+	0x05,0x15,0x45,0x55,0x0e,0x2e,0x4e,0x8e, /* ┘┙┚┛├┝┞┟ */
+	0xce,0x6e,0xae,0xee,0x0d,0x1d,0x4d,0x8d, /* ┠┡┢┣┤┥┦┧ */
+	0xcd,0x5d,0x9d,0xdd,0x0b,0x1b,0x2b,0x3b, /* ┨┩┪┫┬┭┮┯ */
+	0x8b,0x9b,0xab,0xbb,0x07,0x17,0x27,0x37, /* ┰┱┲┳┴┵┶┷ */
+	0x47,0x57,0x67,0x77,0x0f,0x1f,0x2f,0x3f, /* ┸┹┺┻┼┽┾┿ */
+	0x4f,0x8f,0xcf,0x5f,0x6f,0x9f,0xaf,0x7f, /* ╀╁╂╃╄╅╆╇ */
+	0xbf,0xdf,0xef,0xff,
+	[0x50] = 0x33,0xcc,0x2a,0x8a,0xaa,0x19,0x89,0x99, /* ═║╒╓╔╕╖╗ */
+	0x26,0x46,0x66,0x15,0x45,0x55,0x2e,0xce, /* ╘╙╚╛╜╝╞╟ */
+	0xee,0x1d,0xcd,0xdd,0x3b,0x8b,0xbb,0x37, /* ╠╡╢╣╤╥╦╧ */
+	0x47,0x77,0x3f,0xcf,0xff, /* ╨╩╪╫╬ */
+	[0x74] = 0x01,0x04,0x02,0x08,
+	0x11,0x44,0x22,0x88,0x23,0x8c,0x13,0x4c, /* ╸╹╺╻╼╽╾╿ */
+};
+
+static int
+iscellshape(Rune u)
+{
+	return (BETWEEN(u, 0x2500, 0x257f) && linearms[u-0x2500]) ||
+	       BETWEEN(u, 0x256d, 0x2570) || BETWEEN(u, 0x2580, 0x259f);
+}
+
 int
 xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x, int y)
 {
@@ -1324,6 +1352,12 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 		if (mode & ATTR_WDUMMY)
 			continue;
 
+		if (ISBRAILLE(rune)) paint.braille[y] = 1;
+		if (iscellshape(rune) || (ISBRAILLE(rune) && tbrailleneighbor(x+i, y))) {
+			specs[numspecs++] = (XftGlyphFontSpec){NULL, rune, xp, winy};
+			xp += win.cw * ((mode & ATTR_WIDE) ? 2 : 1);
+			continue;
+		}
 		/* Determine font for glyph if different from previous glyph. */
 		if (prevmode != mode) {
 			prevmode = mode;
@@ -1432,6 +1466,154 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 	return numspecs;
 }
 
+/* Compose paired rails one axis at a time. End each rail at the matching
+ * corner of a perpendicular pair; a lone single branch stops at the near rail. */
+static int
+doublerails(XRectangle *rects, int arms, int x, int y, int w, int h, int t)
+{
+	int n = 0;
+	for (int axis = 0; axis < 2; ++axis) {
+		int along = axis ? h : w, across = axis ? w : h;
+		int sides = arms & 3, paired = (arms >> 4) & 3, cross = (arms >> 6) & 3;
+		int mid = (along-t+1)/2, center = (across-t+1)/2;
+		for (int rail = -1; sides && rail <= 1; ++rail) {
+			if ((rail != 0) != (paired != 0)) continue;
+			for (int side = 1; side <= 2; side *= 2) {
+				if (!(sides & side)) continue;
+				int join = mid, near = side == 1 ? -t : t;
+				if (rail && cross)
+					join += (cross & (rail < 0 ? 1 : 2)) ? near : -near;
+				else if (cross && sides != 3)
+					join += cross == 3 ? near : -near;
+				int a = side == 1 ? 0 : join, b = center + rail*t;
+				int length = side == 1 ? join+t : along-join;
+				rects[n++] = axis ? (XRectangle){x+b,y+a,t,length} : (XRectangle){x+a,y+b,length,t};
+			}
+		}
+		arms = ((arms & 0x33) << 2) | ((arms & 0xcc) >> 2);
+	}
+	return n;
+}
+
+/* Return the ink of one cell; Braille and double crossings need at most eight rectangles. */
+static int
+cellrects(XRectangle *rects, Rune u, int x, int y, int w, int h)
+{
+	static const uchar bits[2][4] = {{1,2,4,64},{8,16,32,128}};
+	/* U+2596..259F quadrants on the same 2x4 grid as Braille. */
+	static const uchar quadrants[] = {0x44,0xa0,0x03,0xe7,0xa3,0x5f,0xbb,0x18,0x5c,0xfc};
+	int n = 0;
+	if (u < 0x2580) {
+		int arms = linearms[u-0x2500], heavy = arms >> 4;
+		if (BETWEEN(u,0x2550,0x256c)) {
+			int size = MIN(w,h);
+			if (size >= 3) return doublerails(rects, arms, x,y,w,h, MAX(1,(size+4)/8));
+			heavy = 0; /* Not enough pixels for a gap: draw a single stroke. */
+		}
+		for (int weight = 1; weight <= 2; ++weight) {
+			int a = weight == 1 ? arms & ~heavy : heavy;
+			int t = MIN(MIN(w,h), weight * MAX(1,(MIN(w,h)+4)/8));
+			int l = (w-t+1)/2, b = (h-t+1)/2;
+			if (a & 3) {
+				int start = a & 1 ? 0 : l;
+				rects[n++] = (XRectangle){x+start, y+b, (a & 2 ? w : l+t)-start, t};
+			}
+			if (a & 12) {
+				int start = a & 4 ? 0 : b;
+				rects[n++] = (XRectangle){x+l, y+start, t, (a & 8 ? h : b+t)-start};
+			}
+		}
+		return n;
+	}
+	if ((ISBRAILLE(u) && u != 0x28ff) || BETWEEN(u,0x2596,0x259f)) {
+		int mask = ISBRAILLE(u) ? u & 255 : quadrants[u-0x2596];
+		for (int c = 0; c < 2; ++c)
+			for (int r = 0; r < 4; ++r)
+				if (mask & bits[c][r])
+					rects[n++] = (XRectangle){x+c*w/2, y+r*h/4,
+					            (c+1)*w/2-c*w/2, (r+1)*h/4-r*h/4};
+		return n;
+	}
+	int left = 0, right = w, top = 0, bottom = h;
+	if (BETWEEN(u,0x2581,0x2588)) top = ((0x2588-u)*h+3)/8;
+	else if (u == 0x2580) bottom = h/2;
+	else if (u == 0x2594) bottom = (h+3)/8;
+	else if (BETWEEN(u,0x2589,0x258f)) right = ((0x2590-u)*w+3)/8;
+	else if (u == 0x2590) left = w/2;
+	else if (u == 0x2595) left = (7*w+3)/8;
+	rects[0] = (XRectangle){x+left, y+top, right-left, bottom-top};
+	return 1;
+}
+
+/* One quarter-ring with tangent ends; mirror it about the straight strokes. */
+static int
+cornerpoints(XPoint *p, Rune u, int x, int y, int w, int h)
+{
+	static const int arc[] = {0,8,29,62,100}; /* quarter circle at 22.5-degree steps */
+	int t = MAX(1,(MIN(w,h)+4)/8), l = (w-t+1)/2, b = (h-t+1)/2;
+	int dx = u == 0x256d || u == 0x2570 ? 1 : -1, dy = u <= 0x256e ? 1 : -1;
+	int endx = dx > 0 ? w-l : l+t, endy = dy > 0 ? h-b : b+t;
+	int r = MAX(t, MIN(endx,endy)-1), n = 0;
+	p[n++] = (XPoint){0,endy};
+	for (int i = 0; i < 5; ++i)
+		p[n++] = (XPoint){(r*arc[i]+50)/100, (r*arc[4-i]+50)/100};
+	p[n++] = (XPoint){endx,0};
+	p[n++] = (XPoint){endx,t};
+	for (int i = 4; i >= 0; --i)
+		p[n++] = (XPoint){t+((r-t)*arc[i]+50)/100, t+((r-t)*arc[4-i]+50)/100};
+	p[n++] = (XPoint){t,endy};
+	for (int i = 0; i < n; ++i) {
+		p[i].x = x+l+(dx < 0 ? t : 0)+dx*p[i].x;
+		p[i].y = y+b+(dy < 0 ? t : 0)+dy*p[i].y;
+	}
+	return n;
+}
+
+/* Fill adjacent equal shades with one mix of the resolved text colors. */
+static int
+xdrawshade(const XftGlyphFontSpec *s, int len, Color *fg, Color *bg, int w, int h)
+{
+	int n = 1, a = s->glyph - 0x2590, b = 4-a;
+	XRenderColor c = {
+		(a*fg->color.red   + b*bg->color.red   + 2)/4,
+		(a*fg->color.green + b*bg->color.green + 2)/4,
+		(a*fg->color.blue  + b*bg->color.blue  + 2)/4, 0xffff
+	};
+	Color shade;
+	while (n < len && s[n].glyph == s->glyph) ++n;
+	if (XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &c, &shade)) {
+		XftDrawRect(xw.draw, &shade, s->x, s->y, n*w, h);
+		XftColorFree(xw.dpy, xw.vis, xw.cmap, &shade);
+	}
+	return n;
+}
+
+/* Shapes never extend outside their cells. */
+static void
+xdrawshapes(const XftGlyphFontSpec *specs, int len, Color *fg, Color *bg, int w, int h)
+{
+	XRectangle rects[128];
+	XSetForeground(xw.dpy, dc.gc, fg->pixel);
+	while (len) {
+		int n = 0;
+		do {
+			int used = 1;
+			if (BETWEEN(specs->glyph,0x2591,0x2593)) {
+				used = xdrawshade(specs, len, fg, bg, w, h);
+			} else if (BETWEEN(specs->glyph,0x256d,0x2570)) {
+				XPoint points[14];
+				int count = cornerpoints(points, specs->glyph, specs->x, specs->y, w, h);
+				XFillPolygon(xw.dpy, xw.buf, dc.gc, points, count, Nonconvex, CoordModeOrigin);
+			} else {
+				n += cellrects(rects+n, specs->glyph, specs->x, specs->y, w, h);
+			}
+			specs += used;
+			len -= used;
+		} while (len && n <= (int)LEN(rects)-8);
+		if (n) XFillRectangles(xw.dpy, xw.buf, dc.gc, rects, n);
+	}
+}
+
 void
 xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, int y)
 {
@@ -1443,11 +1625,12 @@ xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, i
 	XRectangle r;
 
 	/* Fallback on color display for attributes not supported by the font */
-	if (base.mode & ATTR_ITALIC && base.mode & ATTR_BOLD) {
+	int shape = len && !specs[0].font;
+	if (!shape && (base.mode & ATTR_ITALIC) && (base.mode & ATTR_BOLD)) {
 		if (dc.ibfont.badslant || dc.ibfont.badweight)
 			base.fg = defaultattr;
-	} else if ((base.mode & ATTR_ITALIC && dc.ifont.badslant) ||
-	    (base.mode & ATTR_BOLD && dc.bfont.badweight)) {
+	} else if (!shape && ((base.mode & ATTR_ITALIC && dc.ifont.badslant) ||
+	    (base.mode & ATTR_BOLD && dc.bfont.badweight))) {
 		base.fg = defaultattr;
 	}
 
@@ -1548,8 +1731,10 @@ xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, i
 	r.width = width;
 	XftDrawSetClipRectangles(xw.draw, winx, winy, &r, 1);
 
-	/* Render the glyphs. */
-	XftDrawGlyphFontSpec(xw.draw, fg, specs, len);
+	if (shape)
+		xdrawshapes(specs, len, fg, bg, width/len, win.ch);
+	else
+		XftDrawGlyphFontSpec(xw.draw, fg, specs, len);
 
 	/* Render underline and strikethrough. */
 	if (base.mode & ATTR_UNDERLINE) {
@@ -1725,15 +1910,22 @@ copyrows(const int *dirty, int rows, int step)
 		          borderpx + (top+src-first)*win.ch, win.tw, n*win.ch,
 		          borderpx, borderpx + top*win.ch);
 		memset(paint.safe+top, 0, n);
+		memset(paint.braille+top, 0, n);
 	}
 }
 
 int
-xstartdraw(const int *dirty, int rows)
+xstartdraw(int *dirty, int rows)
 {
 	if (!IS_SET(MODE_VISIBLE)) return 0;
-	int n = 0, moved = 0;
+	int n = 0, moved = 0, prev = 0;
 	for (int y = 0; y < rows; ++y) {
+		/* Re-evaluate old Braille at vertical edits and blit boundaries. */
+		int d = dirty[y];
+		if (d >= 2 ? paint.braille[d-2] :
+		    (paint.braille[y] && (prev || (y+1 < rows && dirty[y+1]))))
+			dirty[y] = 1;
+		prev = d;
 		n += dirty[y] == 1;
 		moved |= dirty[y] >= 2;
 	}
@@ -1761,7 +1953,7 @@ xdrawspan(Line line, int x1, int y1, int x2, int raw)
 		if (new.mode & ATTR_WDUMMY)
 			continue;
 		if (raw && selected(x,y1)) new.mode ^= ATTR_REVERSE;
-		if (i > 0 && ATTRCMP(base, new)) {
+		if (i > 0 && (ATTRCMP(base, new) || (specs[0].font == NULL) != (specs[i].font == NULL))) {
 			xdrawglyphfontspecs(specs, base, i, ox, y1);
 			specs += i;
 			numspecs -= i;
@@ -1786,6 +1978,7 @@ static int
 cellink(Glyph g)
 {
 	if (g.mode & (ATTR_BOLD|ATTR_ITALIC|ATTR_WIDE|ATTR_WDUMMY|ATTR_BLINK)) return FULL_ROW;
+	if (iscellshape(g.u)) return 0; /* rectangles never overhang their cell */
 	int i;
 	if (BETWEEN(g.u, 32, 126)) i = g.u - 32;
 	else if (BETWEEN(g.u, 0x2580, 0x259f)) i = 96 + g.u - 0x2580;
@@ -1810,6 +2003,7 @@ xdrawline(Line line, int y)
 {
 	Line old = paint.cells + (size_t)y * paint.cols;
 	int valid = paint.safe[y], first = paint.cols, last = -1;
+	paint.braille[y] = 0;
 	if (paint.bulk) goto whole;
 	for (int x = 0; x < paint.cols; ++x) {
 		Glyph g = line[x];

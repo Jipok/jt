@@ -41,7 +41,27 @@ def run(sock,scene,hz,seconds,cols,rows):
     time.sleep(.12);sock.send(b'armed'); assert sock.recv(4)==b'go'
     start=time.monotonic();end=start+seconds; tick=start; n=0; writes=0; total=0;keycount=0
     heights=[0]*64;bw=max(1,(cols//64)-1);block=('█'*bw).encode();blank=b' '*bw
+    if scene in ('frame-grid','double-grid'):
+        # Recolor a fixed table to force an actual redraw, not just repeated PTY writes.
+        rowspec=('┌'+'───┬'*15+'───┐','│'+'   │'*16,'├'+'───┼'*15+'───┤','└'+'───┴'*15+'───┘')
+        if scene=='double-grid':
+            double=str.maketrans('┌─┬┐│├┼┤└┴┘','╔═╦╗║╠╬╣╚╩╝')
+            rowspec=tuple(row.translate(double) for row in rowspec)
+        table=b''.join(at(2+i,2)+rowspec[r].encode() for i,r in enumerate((0,1,2,1,2,1,2,1,3)))
+    elif scene=='round-frames':
+        # Thirty panels whose four corners must join the straight edges.
+        table=b''.join(at(2+i,2)+(row*10).encode() for i,row in enumerate(('╭───╮ ','│   │ ','╰───╯ ')*3))
+    elif scene=='shade-grid':
+        row=('░'*8+'▒'*8+'▓'*8+'░▒▓'*2+'▒▓')*2
+        table=b''.join(at(2+i,2)+row.encode() for i in range(9))
     def frame(t):
+        if scene in ('frame-grid','double-grid','round-frames','shade-grid'):return ESC+(b'32m' if t%2 else b'33m')+table+RESET
+        if scene=='braille-wave':
+            # 64 columns of moving Braille bars, with blank cells above each bar.
+            levels=[int(16+15*math.sin(j*.15+t*.1)) for j in range(min(cols-1,64))]
+            fill=' ⣀⣤⣶⣿'
+            return b''.join(at(2+i,2)+''.join(fill[max(0,min(4,h-4*(7-i)))] for h in levels).encode()
+                            for i in range(8))
         if cell:return HOME+f'\x1b[48;2;173;{(t>>8)&255};{t&255}m '.encode()+RESET
         if stream:
             # Typical TUI row diff: erase the active line and re-emit its growing prefix.

@@ -3,6 +3,7 @@ import ctypes as C
 import os
 import select
 import time
+import unicodedata
 
 from workload import ESC, HOME, RED, BLUE, put
 
@@ -82,6 +83,151 @@ def check(lib, sock):
     compare_full(at(5,1)+blocks+at(6,1)+blocks)
     compare_full(at(5,7)+b' '+at(5,29)+'▅'.encode()+at(6,42)+ESC+b'7m '+ESC+b'0m')
 
+    # A spinner stays a font glyph until an orthogonal Braille neighbor appears.
+    hints=(C.c_int*4)(); assert lib.grid_hints(hints)
+    bx,by,cw,ch=hints
+    def pixels(r,c):
+        rgb=(C.c_uint*(cw*ch))()
+        assert lib.rgb_rect(bx//2+(c-1)*cw,by//2+(r-1)*ch,cw,ch,rgb)
+        return list(rgb)
+    def bitmap(mask):
+        bits=((1,2,4,64),(8,16,32,128))
+        return [0xffffff if mask & bits[int(x>=cw//2)][((y+1)*4-1)//ch] else 0
+                for y in range(ch) for x in range(cw)]
+    def frame(edit):
+        write(BEGIN+ESC+b'38;2;255;255;255;48;2;0;0;0m'+edit+HOME+RED+END, False)
+        visible(red)
+    def nextframe():
+        write(HOME+BLUE, False); visible(blue)
+    # Compare each arm with a canonical straight stroke, independently of the C table.
+    lines=''.join(chr(0x2500+i) for i in [*range(4),*range(12,76),*range(116,128)])
+    def check_lines():
+        images={u:pixels(6,c) for c,u in enumerate(lines,2)}
+        center=ch//2*cw+cw//2
+        for u,img in images.items():
+            ink={i for i,v in enumerate(img) if v==0xffffff}
+            assert ink and center in ink and set(img)<={0,0xffffff}, u
+            # Every painted pixel must belong to the same connected component.
+            seen={center}; todo=[center]
+            while todo:
+                p=todo.pop(); x=p%cw
+                for q in (p-cw,p+cw,p-1 if x else p,p+1 if x+1<cw else p):
+                    if q in ink and q not in seen: seen.add(q);todo.append(q)
+            assert seen==ink,u
+            arms={}; name=unicodedata.name(u).removeprefix('BOX DRAWINGS ')
+            for part in name.split(' AND '):
+                heavy='HEAVY' in part or ('LIGHT' not in part and name.startswith('HEAVY '))
+                for d in part.replace('VERTICAL','UP DOWN').replace('HORIZONTAL','LEFT RIGHT').split():
+                    if d not in ('HEAVY','LIGHT'): arms[d]=heavy
+            for d,edge in [('LEFT',slice(0,None,cw)),('RIGHT',slice(cw-1,None,cw)),
+                           ('UP',slice(0,cw)),('DOWN',slice(-cw,None))]:
+                straight='─━' if d in ('LEFT','RIGHT') else '│┃'
+                expected=images[straight[arms[d]]][edge] if d in arms else [0]*len(img[edge])
+                assert img[edge]==expected,(u,d)
+        assert sum(images['━'])>sum(images['─']) and sum(images['┃'])>sum(images['│'])
+    for style in (b'0',b'1'):
+        frame(at(6,2)+ESC+style+b';38;2;255;255;255;48;2;0;0;0m'+lines.encode()+ESC+b'0m')
+        check_lines();nextframe()
+    # Rounded corners must meet the straight strokes, but omit the square elbow.
+    for style in (b'0',b'1'):
+        glyphs='─│╭╮╯╰'
+        frame(at(6,2)+ESC+style+b';38;2;255;255;255;48;2;0;0;0m'+glyphs.encode()+ESC+b'0m')
+        horizontal,vertical,*corners=[pixels(6,c) for c in range(2,2+len(glyphs))]
+        for img,right,down in zip(corners,(1,0,0,1),(1,1,0,0)):
+            assert img[cw-1::cw]==[v*right for v in horizontal[cw-1::cw]]
+            assert img[::cw]==[v*(1-right) for v in horizontal[::cw]]
+            assert img[-cw:]==[v*down for v in vertical[-cw:]]
+            assert img[:cw]==[v*(1-down) for v in vertical[:cw]]
+            cross=[i for i,(a,b) in enumerate(zip(horizontal,vertical)) if a and b]
+            assert all(img[i]==0 for i in cross),'square elbow instead of arc'
+            # Thin staircase arcs may use diagonal (8-connected) pixel steps.
+            ink={i for i,v in enumerate(img) if v};stack=[ink.pop()]
+            while stack:
+                p=stack.pop()
+                for dx in (-1,0,1):
+                    for dy in (-1,0,1):
+                        q=p+dx+dy*cw
+                        if 0<=p%cw+dx<cw and q in ink:ink.remove(q);stack.append(q)
+            assert not ink,'broken arc'
+        nextframe()
+    # Double strokes have two distinct rails. Edge profiles alone cannot catch a
+    # short circuit inside a corner, tee or crossing, so count components too.
+    doubles=''.join(chr(u) for u in range(0x2550,0x256d))
+    for style in (b'0',b'1'):
+        frame(at(6,2)+ESC+style+b';38;2;255;255;255;48;2;0;0;0m'+('─│'+doubles).encode()+ESC+b'0m')
+        images={u:pixels(6,c) for c,u in enumerate('─│'+doubles,2)}
+        for u in doubles:
+            img=images[u];arms={};name=unicodedata.name(u).removeprefix('BOX DRAWINGS ')
+            for part in name.split(' AND '):
+                for d in part.replace('HORIZONTAL','LEFT RIGHT').replace('VERTICAL','UP DOWN').split():
+                    if d not in ('SINGLE','DOUBLE'):arms[d]='SINGLE' not in part
+            for d,edge in [('LEFT',slice(0,None,cw)),('RIGHT',slice(cw-1,None,cw)),
+                           ('UP',slice(0,cw)),('DOWN',slice(-cw,None))]:
+                ref='─═' if d in ('LEFT','RIGHT') else '│║'
+                strip=img[edge];expected=images[ref[arms[d]]][edge] if d in arms else [0]*len(strip)
+                runs=sum(v and (i==0 or not strip[i-1]) for i,v in enumerate(map(bool,strip)))
+                assert strip==expected and runs==(1+arms[d] if d in arms else 0),(u,d)
+            todo={i for i,v in enumerate(img) if v==0xffffff}; components=0
+            while todo:
+                components+=1; work=[todo.pop()]
+                while work:
+                    p=work.pop(); x=p%cw
+                    for q in (p-cw,p+cw,p-1 if x else p,p+1 if x+1<cw else p):
+                        if q in todo:todo.remove(q);work.append(q)
+            # A single branch ending at a through double touches only its near rail.
+            rails=sum(arms.values())
+            want=len(arms) if all(arms.values()) else 2 if len(arms)==3 and rails==2 else 1
+            assert components==want,(u,components,want)
+        nextframe()
+    # Shades use the displayed foreground and background, including SGR effects.
+    shades='█░░▒▓█'
+    for sgr,fg,bg in [(b'0',(192,48,96),(16,176,32)),(b'7',(16,176,32),(192,48,96)),
+                      (b'2',(96,24,48),(16,176,32)),(b'8',(16,176,32),(16,176,32))]:
+        frame(at(8,2)+ESC+b'0;38;2;192;48;96;48;2;16;176;32m'+(ESC+sgr+b'm' if sgr!=b'0' else b'')+shades.encode()+ESC+b'0m')
+        for c,(u,weight) in enumerate(zip(shades,(4,1,1,2,3,4)),2):
+            r,g,b=[(f*weight+k*(4-weight))//4 for f,k in zip(fg,bg)]
+            assert set(pixels(8,c))=={r<<16|g<<8|b},(u,sgr)
+        nextframe()
+    # Cross several rectangle batches, then change foreground via reverse video.
+    frame(at(10,2)+'⣾'.encode()*60+ESC+b'38;2;12;34;56;48;2;78;90;123;7m'+'▌'.encode()+ESC+b'0m')
+    for c in range(2,62): assert pixels(10,c)==bitmap(254)
+    assert pixels(10,62)==[0x4e5a7b if x<cw//2 else 0x0c2238 for y in range(ch) for x in range(cw)]
+    nextframe()
+    # Tile both odd and even cells without leaking ink across cell boundaries.
+    blocks='▀▁▂▃▄▅▆▇██▉▊▋▌▍▎▏▐▔▕▖▗▘▙▚▛▜▝▞▟'
+    frame(at(10,2)+blocks.encode())
+    for c,u in enumerate(blocks,2):
+        n=ord(u)-0x2580
+        def filled(x,y):
+            if n==0: return y<ch//2
+            if n<=8: return y>=((8-n)*ch+3)//8
+            if n<=15: return x<((16-n)*cw+3)//8
+            if n==16: return x>=cw//2
+            if n==20: return y<(ch+3)//8
+            if n==21: return x>=(7*cw+3)//8
+            mask=(4,8,1,13,9,7,11,2,6,14)[n-22]
+            return mask & (1 << (2*(y>=ch//2)+(x>=cw//2)))
+        assert pixels(10,c)==[0xffffff if filled(x,y) else 0 for y in range(ch) for x in range(cw)],u
+    nextframe()
+    spinner='⠋'.encode(); other=chr(0x28ff ^ 11).encode()
+    frame(at(7,7)+spinner); single=pixels(7,7); nextframe()
+    assert single!=bitmap(11) and len(set(single))>1
+    for r,c in ((6,7),(8,7),(7,6),(7,8),(6,6)):
+        frame(at(r,c)+other)
+        if r==7 or c==7:
+            assert pixels(7,7)==bitmap(11) and pixels(r,c)==bitmap(255^11), 'Braille pair is not 2x4'
+        else: assert pixels(7,7)==single, 'diagonal neighbor counted'
+        nextframe(); frame(at(r,c)+b' ')
+        assert pixels(7,7)==single, 'stale pixels after removing neighbor'
+        nextframe()
+    # Scroll only the lower half of the pair. Neither old bitmap may survive.
+    frame(at(8,7)+spinner); nextframe()
+    frame(at(9,7)+'⣿⣿'.encode()); assert pixels(9,7)==pixels(9,8)==bitmap(255)
+    nextframe(); frame(at(9,7)+b'  '); nextframe()
+    frame(ESC+b'8;12r'+at(8,1)+ESC+b'L'+ESC+b'r')
+    upper,lower=pixels(7,7),pixels(9,7)
+    assert upper==lower==single, [(p==single,p==bitmap(11),len(set(p))) for p in (upper,lower)]
+    nextframe()
     # Dirty source, cursor overlay, exposed rows and both copy directions.
     compare_full(b''.join(at(r,1)+f'painted row {r:02}'.encode() for r in range(2,25)))
     write(ESC+b'?25h'+at(8,5), False)
@@ -100,8 +246,7 @@ def check(lib, sock):
 
     # Grow right and bottom edges within one grid while the next frame is
     # unpublished. The newly exposed strips must match the last frame's border.
-    hints=(C.c_int*4)(); assert lib.grid_hints(hints)
-    bx,by,cw,ch=hints; w,h=C.c_int(),C.c_int()
+    w,h=C.c_int(),C.c_int()
     assert lib.geometry(C.byref(w),C.byref(h)) and cw>1 and ch>1
     # Leave a full cell inside the physical screen for XGetImage at the edge.
     w0=w.value-(w.value-bx)%cw-cw; h0=h.value-(h.value-by)%ch-ch

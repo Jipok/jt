@@ -1,0 +1,17 @@
+--- a/x.c
++++ b/x.c
+@@ -163,0 +164 @@
++void boxdraw_xinit(Display *, Colormap, XftDraw *, Visual *);
+@@ -1255,0 +1257 @@
++	boxdraw_xinit(xw.dpy, xw.cmap, xw.draw, xw.vis);
+@@ -1303,0 +1306,4 @@
++/* Benchmark adapter: the v2 renderer is compiled separately, unchanged. */
++ushort boxdrawindex(const Glyph *);
++void drawboxes(int, int, int, int, XftColor *, XftColor *, const XftGlyphFontSpec *, int);
++
+@@ -1357 +1363 @@
+-			specs[numspecs++] = (XftGlyphFontSpec){NULL, rune, xp, winy};
++			specs[numspecs++] = (XftGlyphFontSpec){NULL, boxdrawindex(&glyphs[i]), xp, winy};
+@@ -1735 +1741 @@
+-		xdrawshapes(specs, len, fg, bg, width/len, win.ch);
++		drawboxes(winx, winy, width/len, win.ch, fg, bg, specs, len);
