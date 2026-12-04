@@ -56,10 +56,14 @@ def run(sock,scene,hz,seconds,cols,rows):
         table=b''.join(at(2+i,2)+(row*10).encode() for i,row in enumerate(('╭───╮ ','│   │ ','╰───╯ ')*3))
     elif scene=='underline-rows':
         table=b''.join(at(2+i,2)+ESC+f'4:{i%5+1}m'.encode()+b'status  '*9 for i in range(10))
+    elif scene=='overhang-grid':
+        pair=ESC+b'37m'+'⬡'.encode()+ESC+b'32m '
+        table=b''.join(at(y,2)+pair*32 for y in range(2,11))
     elif scene=='shade-grid':
         row=('░'*8+'▒'*8+'▓'*8+'░▒▓'*2+'▒▓')*2
         table=b''.join(at(2+i,2)+row.encode() for i in range(9))
     def frame(t):
+        if scene=='overhang-grid':return ESC+(b'40m' if t%2 else b'44m')+table+RESET
         if scene=='cyrillic-digit':return at(2,cols-1)+str(t%10).encode()
         if scene in ('frame-grid','double-grid','round-frames','shade-grid','underline-rows'):return ESC+(b'32m' if t%2 else b'33m')+table+RESET
         if scene=='braille-wave':
@@ -134,7 +138,7 @@ if __name__=='__main__':
     elif scene.startswith('bulk-'):
         from bulk_st import child
         child(sock,scene=='bulk-input',cols,rows)
-    elif scene in ('sync','underline-ink'):
+    elif scene in ('sync','underline-ink','overhang','cursor-blink'):
         from sync_st import child
         child(sock)
     elif scene=='file-drop':

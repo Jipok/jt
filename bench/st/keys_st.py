@@ -142,6 +142,11 @@ def check(lib,sock,strict):
         expect('€'.encode(),euro)
         expect(b'\x1bOR',lambda:tap('F3'))
         load_layout('us')
+        # Legacy Delete must agree with kdch1 regardless of application keypad mode.
+        for keypad_mode in (b'\x1b=', b'\x1b>'):
+            assert modes(keypad_mode+query)==[0]
+            for name in ('Delete','KP_Delete'):
+                expect(b'\x1b[3~',lambda:tap(name))
         # These pairs share one byte in legacy mode. Check both sides of negotiation.
         pairs = [('Tab','i',105,b'\t'), ('Return','m',109,b'\r'), ('Escape','bracketleft',91,b'\x1b')]
         def ctrl(name):

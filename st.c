@@ -2485,6 +2485,7 @@ eschandle(uchar ascii)
 		treset();
 		resettitle();
 		xloadcols();
+		xresetcursor();
 		xsetmode(0, MODE_HIDE);
 		xsetmode(0, MODE_BRCKTPASTE);
 		break;
@@ -2827,10 +2828,6 @@ draw(void)
 		return;
 
 	/* adjust cursor position */
-	LIMIT(term.ocx, 0, term.col-1);
-	LIMIT(term.ocy, 0, term.row-1);
-	if (term.ocx > 0 && (term.line[term.ocy][term.ocx].mode & ATTR_WDUMMY))
-		term.ocx--;
 	if (cx > 0 && (term.line[term.c.y][cx].mode & ATTR_WDUMMY))
 		cx--;
 
@@ -2838,9 +2835,8 @@ draw(void)
 		if (term.dirty[y] == 1)
 			xdrawline(lineat(y-viewoffset()), y);
 	if (!viewoffset()) {
-		xdrawcursor(cx, term.c.y, term.line[term.c.y][cx],
-		            term.ocx, term.ocy, term.line[term.ocy][term.ocx]);
-		term.dirty[term.ocy] = term.dirty[term.c.y] = 1;
+		xdrawcursor(cx, term.c.y, term.line[term.c.y][cx], cx != ocx || term.c.y != ocy);
+		term.dirty[term.c.y] = 1;
 	}
 	term.ocx = cx;
 	term.ocy = term.c.y;

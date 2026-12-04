@@ -34,6 +34,146 @@ def origin(lib, cw, ch, bx, by, color):
     return (next(x for x in range(mx+1) if lib.sample(x,my)==color),
             next(y for y in range(my+1) if lib.sample(mx,y)==color))
 
+def cursor_blink(lib,sock,cw,ch,pid):
+    """Compare both cursor phases with steady and hidden reference cells."""
+    from pathlib import Path
+    from workload import at
+    tick=0;idle={}
+    def frame(seq):
+        nonlocal tick
+        tick^=1;color=0x1020f0 if tick else 0xf01020
+        sock.send(BEGIN+HOME+(BLUE if tick else RED)+ESC+b'0m'+at(2,3)+seq+END)
+        assert sock.recv(64)==ESC+b'?2026;2$y'
+        end=time.monotonic()+1
+        while lib.marker_pixel()!=color:
+            if time.monotonic()>end:raise AssertionError('missing cursor frame')
+            time.sleep(.005)
+    frame(ESC+b'?25lX'+at(2,3))
+    hints=(C.c_int*4)();assert lib.grid_hints(hints)
+    ox,oy=origin(lib,cw,ch,*hints[:2],0x1020f0)
+    def cell(col=3):
+        buf=(C.c_uint*(cw*ch))();assert lib.rgb_rect(ox+(col-1)*cw,oy+ch,cw,ch,buf)
+        return bytes(buf)
+    def wait(want,col=3):
+        end=time.monotonic()+1.5
+        while cell(col)!=want:
+            if time.monotonic()>end:raise AssertionError('missing cursor/text phase')
+            time.sleep(.025)
+    def quiet(label,want):
+        wait(want);time.sleep(.06);lib.changes()
+        def switches():return int(Path(f'/proc/{pid}/status').read_text().split('voluntary_ctxt_switches:')[1].split()[0])
+        start=switches();time.sleep(1.75)
+        idle[label]=[lib.changes(),switches()-start]
+        assert cell()==want and idle[label]==[0,0], (label,idle[label])
+    bare=cell();frame(ESC+b'?25h');default=cell();assert default!=bare
+    quiet('default',default)
+    refs={}
+    for style in (2,4,6):
+        frame(ESC+f'{style} q'.encode());refs[style]=cell()
+        assert refs[style]!=bare
+        quiet(str(style),refs[style])
+    assert len(set(refs.values()))==3 and refs[2]==default
+    for style,steady in ((1,2),(0,2),(3,4),(5,6)):
+        frame(ESC+f'{style} q'.encode());wait(refs[steady]);wait(bare);wait(refs[steady])
+    frame(ESC+b'?25l');quiet('hidden',bare)
+    frame(ESC+b'?25h');wait(refs[6]);lib.key_focus(0);time.sleep(.08)
+    outline=cell();assert outline not in (bare,refs[6]);quiet('unfocused',outline)
+    lib.key_focus(1);wait(refs[6]);wait(bare)
+    # SGR blink remains independent of cursor visibility.
+    frame(ESC+b'?25l'+at(2,5)+b'X '+at(2,7)+ESC+b'5mX'+ESC+b'0m')
+    wait(cell(10),7);wait(cell(5),7)
+    sock.send(b'\x1bc');assert sock.recv(64)==ESC+b'?2026;2$y'
+    frame(b'X'+at(2,3));quiet('reset',default)
+    return dict(idle_damage_and_switches=idle)
+
+
+def overhang(lib,sock,cw,ch):
+    """Keep the original hexagon raster, including ink in the next column."""
+    import hashlib
+    from workload import at
+    white=ESC+b'38;2;255;255;255;48;2;0;0;0m'; green=ESC+b'38;2;0;255;0m'
+    bluebg=ESC+b'48;2;0;0;255m'; glyph='⬡'.encode(); tick=0
+    def frame(edit):
+        nonlocal tick
+        tick^=1; color=0x1020f0 if tick else 0xf01020
+        sock.send(BEGIN+HOME+(BLUE if tick else RED)+white+edit+ESC+b'0m'+END)
+        assert sock.recv(64)==ESC+b'?2026;2$y'
+        until=time.monotonic()+1
+        while lib.marker_pixel()!=color:
+            if time.monotonic()>until:raise AssertionError('missing overhang frame')
+            time.sleep(.002)
+    frame(ESC+b'?25l'+at(3,3)+glyph+b'  '+at(4,3)+bluebg+glyph+b'  ')
+    hints=(C.c_int*4)();assert lib.grid_hints(hints)
+    ox,oy=origin(lib,cw,ch,*hints[:2],0x1020f0)
+    def cell(row,col):
+        buf=(C.c_uint*(cw*ch))();assert lib.rgb_rect(ox+(col-1)*cw,oy+(row-1)*ch,cw,ch,buf)
+        return bytes(buf)
+    a,b=cell(3,3),cell(3,4); tinted=cell(4,4)
+    digest=hashlib.sha256(a+b).hexdigest()
+    assert any(b), 'fixture requires a fallback hexagon wider than its cell'
+    frame(at(3,4)+green+b' ')
+    assert (cell(3,3),cell(3,4))==(a,b), ('color cut or resized hexagon',digest)
+    frame(at(3,4)+green+bluebg+b' ')
+    assert (cell(3,3),cell(3,4))==(a,tinted), 'ink must blend onto the new background'
+    frame(at(3,4)+b' '+at(3,4)+ESC+b'2 q'+ESC+b'?25h')
+    assert cell(3,4)!=b, 'cursor overlay missing'
+    frame(at(5,1));assert (cell(3,3),cell(3,4))==(a,b), 'old cursor erased overhang'
+    frame(ESC+b'?25l'+at(3,3)+b' '+at(3,4)+green+b' ')
+    assert not any(cell(3,3)+cell(3,4)), 'stale ink after erase'
+    frame(at(6,3)+glyph+b'X ')
+    pair=cell(6,3)+cell(6,4)
+    frame(at(6,4)+ESC+b'7;38;2;0;0;0;48;2;255;255;255mX')
+    assert cell(6,3)+cell(6,4)==pair, 'style change altered overlapping letter ink'
+    frame(at(3,3)+ESC+b'8m'+glyph+ESC+b'28m'+bluebg+b' ')
+    assert not any(cell(3,3)) and cell(3,4)==bytes(C.c_uint(255))*(cw*ch), 'invisible ink leaked'
+    return digest
+
+
+def line_spacing(args,lib,creds,env):
+    """Extra leading must translate the font and its decorations, not scale either."""
+    import hashlib
+    import subprocess as sp
+    from theme_st import load
+    text='H\033[9m \033[0;1mW\033[3mM\033[0m⬡  '
+    styles=''.join(f'\033[4:{i}m    ' for i in range(1,6))
+    frame='\033[?2026h\033[?25l\033[2;1H'+text+styles+'\033[0m\033[3;1H█\033[H\033[48;2;240;16;32m \033[?2026l'
+    seen=[];p=None
+    try:
+        for scale in (1,1.35,2,.75):
+            load('st.borderpx: 0\nst.background: #000000\n'+('' if scale==1 else f'st.chscale: {scale}\n'))
+            p=sp.Popen([args.binary,'-g','32x4','-f',args.font,'-e','sh','-c','printf %s "$1"; read hold','sh',frame],env=env,**creds)
+            end=time.monotonic()+3
+            for ready in (lib.mapped,lambda:lib.sample(0,0)==0xf01020):
+                while not ready():
+                    if time.monotonic()>end or p.poll() is not None:raise AssertionError('missing line-spacing frame')
+                    time.sleep(.003)
+            w,h=C.c_int(),C.c_int();assert lib.geometry(C.byref(w),C.byref(h))
+            cw,ch=w.value//32,h.value//4
+            buf=(C.c_uint*(w.value*ch))();assert lib.rgb_rect(0,ch,w.value,ch,buf)
+            rows=[bytes(buf)[i*w.value*4:(i+1)*w.value*4] for i in range(ch)]
+            block=(C.c_uint*(cw*ch))();assert lib.rgb_rect(0,2*ch,cw,ch,block)
+            assert len(set(block))==1 and block[0], 'block must fill the entire cell'
+            ink=lambda col:[i for i,r in enumerate(rows) if any(r[col*4*cw:(col+1)*4*cw])]
+            letter,strike=ink(0),ink(1)
+            seen.append(dict(cell=[cw,ch],letter=[min(letter),max(letter)],strike=strike))
+            if scale==1:
+                ref=rows;digest=hashlib.sha256(b''.join(ref)).hexdigest()
+            else:
+                assert (ch-len(ref))*(scale-1)>0, 'resource did not change cell height'
+                dy=(ch-len(ref)+1)//2
+                for i,r in enumerate(rows):
+                    want=ref[i-dy] if 0<=i-dy<len(ref) else bytes(len(r))
+                    # In short cells, underlines can be pinned to the bottom edge.
+                    n=len(r) if scale>1 else 7*cw*4
+                    assert r[:n]==want[:n], ('incorrect line spacing',digest,seen)
+            assert len(strike)==1 and strike[0] in letter
+            p.terminate();p.wait(2);p=None
+        return dict(default_raster=digest,spacing=seen)
+    finally:
+        if p and p.poll() is None:p.kill();p.wait()
+        load('')
+
+
 def underline_ink(lib, sock, cw, ch):
     """Count bright glyph pixels overwritten by a colored wave, not just antialias fringes."""
     from workload import at
@@ -148,7 +288,9 @@ def check(lib, sock, cw, ch):
     assert len(stripe)==cw and any(plain) and all(v==plain[i] for i,v in enumerate(first) if i not in stripe)
     for c,color in ((3,0x0c2238),(4,0x0c2238),(5,0xf0f0f0)):
         img=pixels(5,c); assert all(img[i]==color for i in stripe),(c,color)
-    assert not any(pixels(5,6)), 'concealed underline visible'
+    concealed=pixels(5,6)
+    nextframe(); frame(at(5,6)+ESC+b'0;48;2;0;0;0m '+ESC+b'0m')
+    assert pixels(5,6)==concealed, 'concealed cell differs from a blank with the same neighbors'
     nextframe(); frame(linecolor+ESC+b'58:2::1:2:3mX'+ESC+b'0m')
     changed=pixels(5,2); assert all(changed[i]==0x010203 for i in stripe), 'color-only edit not published'
     nextframe()

@@ -41,6 +41,9 @@ def test(args,scene,rep):
         if scene=='startup':
             from startup_st import measure
             return dict(type='trial',scene=scene,rep=rep,**measure(args,lib,cred,env))
+        if scene=='line-spacing':
+            from sync_st import line_spacing
+            return dict(type='trial',scene=scene,rep=rep,**line_spacing(args,lib,cred,env))
         if scene=='keyboard-apps':
             from keyboard_apps_st import measure
             return dict(type='trial',scene=scene,rep=rep,**measure(args,lib,cred,env))
@@ -83,6 +86,16 @@ def test(args,scene,rep):
             conn.send(b'exit')
             if p.wait(4)!=0:raise RuntimeError('theme workload exited unsuccessfully')
             return dict(type='trial',scene=scene,rep=rep,theme_verified=True,nvim_verified=bool(nvim))
+        if scene=='cursor-blink':
+            from sync_st import cursor_blink
+            result=cursor_blink(lib,conn,cw,ch,p.pid);conn.send(b'exit')
+            if p.wait(4)!=0:raise RuntimeError('cursor workload exited unsuccessfully')
+            return dict(type='trial',scene=scene,rep=rep,**result)
+        if scene=='overhang':
+            from sync_st import overhang
+            digest=overhang(lib,conn,cw,ch);conn.send(b'exit')
+            if p.wait(4)!=0:raise RuntimeError('overhang workload exited unsuccessfully')
+            return dict(type='trial',scene=scene,rep=rep,cell=[cw,ch],raster=digest)
         if scene=='underline-ink':
             from sync_st import underline_ink
             result=underline_ink(lib,conn,cw,ch);conn.send(b'exit')
@@ -193,7 +206,7 @@ def test(args,scene,rep):
 
 def main():
     clean=os.getenv('BENCH_CLEAN_LATENCY')=='1'
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--binary',type=Path,required=True);ap.add_argument('--scenes',nargs='+',choices=SCENES+('wheel','clipboard','theme','underline-ink','underline-rows','file-drop','cyrillic-digit','shade-grid','round-frames','double-grid','frame-grid','braille-wave','cava-60','cava-120','keyboard','keyboard-apps','sync','bulk-log','bulk-input','history-input','history-subcell','history-drag','history-anchor'),default=['input','input-stream'] if clean else list(SCENES))
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--binary',type=Path,required=True);ap.add_argument('--scenes',nargs='+',choices=SCENES+('cursor-blink','line-spacing','overhang-grid','overhang','wheel','clipboard','theme','underline-ink','underline-rows','file-drop','cyrillic-digit','shade-grid','round-frames','double-grid','frame-grid','braille-wave','cava-60','cava-120','keyboard','keyboard-apps','sync','bulk-log','bulk-input','history-input','history-subcell','history-drag','history-anchor'),default=['input','input-stream'] if clean else list(SCENES))
     for k,v in [('width',2560),('height',1440),('hz',60),('repeat',3),('keys',50),('seed',42)]:ap.add_argument('--'+k,type=int,default=v)
     ap.add_argument('--frame-hz',type=int,default=120,help='terminal cap (ST_FRAME_HZ); 0 tests RandR auto, independent of producer Hz')
     ap.add_argument('--startup-style',choices=('regular','bold','italic','bolditalic'),default='regular',help='font used in the first visible shell prompt')

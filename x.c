@@ -94,6 +94,7 @@ typedef struct {
 	int bufw, bufh; /* backing size through the last pixel of this grid */
 	int ox, oy; /* grid origin inside the window */
 	int ch; /* char height */
+	int textdy; /* top of the natural font box relative to the cell */
 	int cw; /* char width  */
 	int mode; /* window state/mode flags */
 	int cursor; /* cursor style */
@@ -156,8 +157,6 @@ typedef struct {
 
 static inline ushort sixd_to_16bit(int);
 static int xmakeglyphfontspecs(XftGlyphFontSpec *, const Glyph *, int, int, int);
-static void xdrawglyphfontspecs(const XftGlyphFontSpec *, Glyph, int, int, int);
-static void xdrawglyph(Glyph, int, int);
 static void xclear(int, int, int, int);
 static int xgeommasktogravity(int);
 static int ximopen(Display *);
@@ -227,11 +226,22 @@ static void (*handler[LASTEvent])(XEvent *) = {
 
 /* Globals */
 static DC dc;
+/* One idle deadline for the text and cursor visible in the last frame. */
+static struct { double due; int text, cursor, cursoroff; } blink;
+typedef struct {
+	const XftGlyphFontSpec *specs;
+	Color fg, bg;
+	int x, width, len;
+	ushort mode;
+	uint32_t ul;
+} InkRun;
+
 /* Text layer of the backing pixmap, in visible (not history) coordinates. */
 static struct {
 	Line cells;
+	InkRun *runs; /* One span's foregrounds, retained until all backgrounds are filled. */
 	unsigned char *safe, *changed, *braille;
-	int cols, rows, bulk;
+	int cols, rows, bulk, cursorrow;
 	unsigned char ink[126 - 32 + 1]; /* printable ASCII: measured reach + 1 */
 } paint;
 
@@ -240,6 +250,8 @@ paintreset(int cols, int rows)
 {
 	paint.cols = cols;
 	paint.rows = rows;
+	paint.cursorrow = -1;
+	paint.runs = xrealloc(paint.runs, cols * sizeof(*paint.runs));
 	paint.cells = xrealloc(paint.cells, (size_t)cols * rows * sizeof(Glyph));
 	paint.changed = xrealloc(paint.changed, cols);
 	paint.safe = xrealloc(paint.safe, rows);
@@ -1174,6 +1186,7 @@ xloadfonts(const char *fontstr, double fontsize)
 	/* Setting character width and height. */
 	win.cw = ceilf(dc.font.width * cwscale);
 	win.ch = ceilf(dc.font.height * chscale);
+	win.textdy = ceilf((win.ch - dc.font.height) * 0.5f);
 
 	dc.basepattern = pattern;
 }
@@ -1431,6 +1444,7 @@ int
 xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x, int y)
 {
 	float winx = win.ox + x * win.cw, winy = win.oy + y * win.ch, xp, yp;
+	float texty = winy + win.textdy;
 	ushort mode, prevmode = USHRT_MAX;
 	Font *font = &dc.font;
 	int frcflags = FRC_NORMAL;
@@ -1443,7 +1457,7 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 	FcCharSet *fccharset;
 	int i, f, numspecs = 0;
 
-	for (i = 0, xp = winx, yp = winy + font->ascent; i < len; ++i) {
+	for (i = 0, xp = winx, yp = texty + font->ascent; i < len; ++i) {
 		/* Fetch rune and mode for current glyph. */
 		rune = glyphs[i].u;
 		mode = glyphs[i].mode;
@@ -1475,7 +1489,7 @@ xmakeglyphfontspecs(XftGlyphFontSpec *specs, const Glyph *glyphs, int len, int x
 				frcflags = FRC_BOLD;
 			}
 			if (!font->match) xloadvariant(font, mode);
-			yp = winy + font->ascent;
+			yp = texty + font->ascent;
 		}
 
 		/* Lookup character index with default font. */
@@ -1747,16 +1761,18 @@ underlinestipple(int style, int t)
 static void
 xunderline(int style, Color *ink, int x, int y, int width)
 {
-	int t = MAX(1, (win.ch+8)/20);
-	int line = MIN(win.ch-1, (int)(dc.font.ascent * chscale)+1);
-	if (style == 1 || (win.ch < 3 && style <= 3)) {
-		XftDrawRect(xw.draw, ink, x, y+line, width, 1);
+	int size = MIN(dc.font.height, win.ch);
+	int t = MAX(1, (size+8)/20);
+	if (size < 3 && style <= 3) style = 1;
+	int h = style == 1 ? 1 : style <= 3 ? 3*t : t;
+	/* Place the ink in the natural font box, then clip its position to the cell. */
+	int pos = dc.font.height-h;
+	if (style != 3) pos = MIN(pos, dc.font.ascent+1-h/2);
+	int top = y + MAX(0, MIN(win.textdy+pos, win.ch-h));
+	if (style == 1) {
+		XftDrawRect(xw.draw, ink, x, top, width, 1);
 		return;
 	}
-	int h = style <= 3 ? 3*t : t;
-	/* Set the wave against the bottom of the font's descent, within the cell. */
-	int offset = style == 3 ? dc.font.height-h : line-h/2;
-	int top = y + MAX(0, MIN(offset, win.ch-h));
 	if (style == 2) {
 		XftDrawRect(xw.draw, ink, x, top, width, t);
 		XftDrawRect(xw.draw, ink, x, top+2*t, width, t);
@@ -1776,15 +1792,14 @@ xrgb(uint32_t c)
 	return (XRenderColor){TRUERED(c), TRUEGREEN(c), TRUEBLUE(c), 0xffff};
 }
 
-void
-xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, int y)
+static void
+xdrawbackground(InkRun *run, const XftGlyphFontSpec *specs, Glyph base, int len, int x, int y)
 {
 	int charlen = len * ((base.mode & ATTR_WIDE) ? 2 : 1);
 	int winx = win.ox + x * win.cw, winy = win.oy + y * win.ch,
 	    width = charlen * win.cw;
 	Color *fg, *bg, *temp, revfg, revbg, truefg, truebg;
 	XRenderColor colfg, colbg;
-	XRectangle r;
 
 	/* Fallback on color display for attributes not supported by the font */
 	int shape = len && !specs[0].font;
@@ -1858,8 +1873,6 @@ xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, i
 	}
 
 	int hidden = base.mode & ATTR_INVISIBLE || (base.mode & ATTR_BLINK && win.mode & MODE_BLINK);
-	if (hidden)
-		fg = bg;
 
 	/* Intelligent cleaning up of the borders. */
 	if (x == 0) {
@@ -1878,24 +1891,27 @@ xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, i
 	/* Clean up the region we want to draw to. */
 	XftDrawRect(xw.draw, bg, winx, winy, width, win.ch);
 
-	/* Set the clip region because Xft is sometimes dirty. */
-	r.x = 0;
-	r.y = 0;
-	r.height = win.ch;
-	r.width = width;
-	XftDrawSetClipRectangles(xw.draw, winx, winy, &r, 1);
+	*run = (InkRun){specs, *fg, *bg, winx, width, hidden ? 0 : len,
+	                base.mode & (ATTR_ULMASK|ATTR_STRUCK), base.ul};
+}
 
-	if (shape)
-		xdrawshapes(specs, len, fg, bg, width/len, win.ch);
+static void
+xdrawink(InkRun *run, int winy)
+{
+	int len = run->len, winx = run->x, width = run->width;
+	Color *fg = &run->fg;
+	if (!len) return;
+	if (!run->specs[0].font)
+		xdrawshapes(run->specs, len, fg, &run->bg, width/len, win.ch);
 	else
-		XftDrawGlyphFontSpec(xw.draw, fg, specs, len);
+		XftDrawGlyphFontSpec(xw.draw, fg, run->specs, len);
 
 	/* Render underline and strikethrough. */
-	int style = (base.mode & ATTR_ULMASK) / ATTR_UNDERLINE;
+	int style = (run->mode & ATTR_ULMASK) / ATTR_UNDERLINE;
 	if (style) {
 		Color rgb, *ink = fg;
-		if (base.ul && !hidden) {
-			uint32_t c = base.ul - 1;
+		if (run->ul) {
+			uint32_t c = run->ul - 1;
 			if (IS_TRUECOL(c)) {
 				XRenderColor v = xrgb(c);
 				if (XftColorAllocValue(xw.dpy, xw.vis, xw.cmap, &v, &rgb)) ink = &rgb;
@@ -1905,38 +1921,54 @@ xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, i
 		if (ink == &rgb) XftColorFree(xw.dpy, xw.vis, xw.cmap, &rgb);
 	}
 
-	if (base.mode & ATTR_STRUCK) {
-		XftDrawRect(xw.draw, fg, winx, winy + 2 * dc.font.ascent * chscale / 3,
+	if (run->mode & ATTR_STRUCK) {
+		XftDrawRect(xw.draw, fg, winx, winy + win.textdy + 2 * dc.font.ascent / 3,
 				width, 1);
 	}
-
-	/* Reset clip to none. */
-	XftDrawSetClip(xw.draw, 0);
 }
 
-void
-xdrawglyph(Glyph g, int x, int y)
+/* Clip once to the dirty span, not to the boundaries between styles. */
+static void
+xdrawforeground(InkRun *runs, int n, int x1, int x2, int y)
 {
-	int numspecs;
-	XftGlyphFontSpec spec;
-
-	numspecs = xmakeglyphfontspecs(&spec, &g, 1, x, y);
-	xdrawglyphfontspecs(&spec, g, numspecs, x, y);
+	int winy = win.oy + win.ch*y;
+	XRectangle r = {0, 0, (x2-x1)*win.cw, win.ch};
+	XftDrawSetClipRectangles(xw.draw, win.ox + x1*win.cw, winy, &r, 1);
+	for (int i = 0; i < n; ++i) {
+		InkRun *a = &runs[i];
+		/* Xft combines overlapping masks within a glyph request. Don't split
+		 * identical text ink just because the background or SGR changed. */
+		while (i+1 < n && a->len && a->specs[0].font) {
+			InkRun *b = &runs[i+1];
+			if (!b->len || !b->specs[0].font || a->mode != b->mode ||
+			    a->ul != b->ul || memcmp(&a->fg.color, &b->fg.color, sizeof a->fg.color))
+				break;
+			a->len += b->len;
+			a->width += b->width;
+			++i;
+		}
+		xdrawink(a, winy);
+	}
+	XftDrawSetClip(xw.draw, NULL);
 }
 
 void
-xdrawcursor(int cx, int cy, Glyph g, int ox, int oy, Glyph og)
+xdrawcursor(int cx, int cy, Glyph g, int moved)
 {
 	Color drawcol;
 	int x = win.ox + cx * win.cw, y = win.oy + cy * win.ch;
 
-	/* remove the old cursor */
-	if (selected(ox, oy))
-		og.mode ^= ATTR_REVERSE;
-	xdrawglyph(og, ox, oy);
-
 	if (IS_SET(MODE_HIDE))
 		return;
+	if (blinktimeout && IS_SET(MODE_FOCUSED) &&
+	    (win.cursor <= 1 || win.cursor == 3 || win.cursor == 5)) {
+		blink.cursor = 1;
+		if (moved) {
+			blink.cursoroff = 0;
+			if (!blink.text) blink.due = 0;
+		}
+		if (blink.cursoroff) return;
+	}
 
 	/*
 	 * Select the right color for the right mode.
@@ -1966,6 +1998,7 @@ xdrawcursor(int cx, int cy, Glyph g, int ox, int oy, Glyph og)
 
 	/* The cursor is an overlay, not part of the cached text. A viewport
 	 * change may reveal an identical cell without another cursor draw. */
+	paint.cursorrow = cy;
 	paint.cells[(size_t)cy * paint.cols + cx].u = UINT32_MAX;
 	/* draw the new one */
 	if (IS_SET(MODE_FOCUSED)) {
@@ -1975,9 +2008,14 @@ xdrawcursor(int cx, int cy, Glyph g, int ox, int oy, Glyph og)
 			/* FALLTHROUGH */
 		case 0: /* Blinking Block */
 		case 1: /* Blinking Block (Default) */
-		case 2: /* Steady Block */
-			xdrawglyph(g, cx, cy);
+		case 2: { /* Steady Block */
+			XftGlyphFontSpec spec;
+			InkRun run;
+			int n = xmakeglyphfontspecs(&spec, &g, 1, cx, cy);
+			xdrawbackground(&run, &spec, g, n, cx, cy);
+			xdrawforeground(&run, 1, cx, cx+1+!!(g.mode & ATTR_WIDE), cy);
 			break;
+		}
 		case 3: /* Blinking Underline */
 		case 4: /* Steady Underline */
 			XftDrawRect(xw.draw, &drawcol, x, y + win.ch - cursorthickness,
@@ -2064,6 +2102,9 @@ int
 xstartdraw(int *dirty, int rows)
 {
 	if (!IS_SET(MODE_VISIBLE)) return 0;
+	/* Restore the old overlay with its row's text, including neighboring ink. */
+	if (paint.cursorrow >= 0 && !dirty[paint.cursorrow]) dirty[paint.cursorrow] = 1;
+	paint.cursorrow = -1;
 	int n = 0, moved = 0, prev = 0;
 	for (int y = 0; y < rows; ++y) {
 		/* Re-evaluate old Braille at vertical edits and blit boundaries. */
@@ -2088,7 +2129,7 @@ xstartdraw(int *dirty, int rows)
 static void
 xdrawspan(Line line, int x1, int y1, int x2, int raw)
 {
-	int i, x, ox, numspecs;
+	int i, x, ox, numspecs, nruns = 0;
 	Glyph base, new;
 	XftGlyphFontSpec *specs = xw.specbuf;
 
@@ -2100,7 +2141,7 @@ xdrawspan(Line line, int x1, int y1, int x2, int raw)
 			continue;
 		if (raw && selected(x,y1)) new.mode ^= ATTR_REVERSE;
 		if (i > 0 && (ATTRCMP(base, new) || (specs[0].font == NULL) != (specs[i].font == NULL))) {
-			xdrawglyphfontspecs(specs, base, i, ox, y1);
+			xdrawbackground(&paint.runs[nruns++], specs, base, i, ox, y1);
 			specs += i;
 			numspecs -= i;
 			i = 0;
@@ -2112,11 +2153,12 @@ xdrawspan(Line line, int x1, int y1, int x2, int raw)
 		i++;
 	}
 	if (i > 0)
-		xdrawglyphfontspecs(specs, base, i, ox, y1);
+		xdrawbackground(&paint.runs[nruns++], specs, base, i, ox, y1);
+	xdrawforeground(paint.runs, nruns, x1, x2, y1);
 }
 
-/* Xft clips to attribute runs, not cells. Never split where old or new
- * ink may cross the cut. Common monospace glyphs reach at most one cell
+/* Never split a dirty span where old or new ink may cross the cut.
+ * Common monospace glyphs reach at most one cell
  * beyond their origin; keep the original whole-row renderer for others. */
 enum { LEFT_INK = 1, RIGHT_INK = 2, FULL_ROW = 4, CHANGED = 8 };
 
@@ -2269,8 +2311,15 @@ xsetcursor(int cursor)
 {
 	if (!BETWEEN(cursor, 0, 7)) /* 7: st extension */
 		return 1;
+	if (cursor != win.cursor) blink.cursoroff = 0;
 	win.cursor = cursor;
 	return 0;
+}
+
+void
+xresetcursor(void)
+{
+	xsetcursor(cursorshape);
 }
 
 void
@@ -2495,7 +2544,7 @@ resize(XEvent *e)
 }
 
 /* Absolute CLOCK_MONOTONIC deadlines in milliseconds. No frame timer in idle. */
-static double nextframe, syncend, nextblink;
+static double nextframe, syncend;
 static double interval;
 static int pending;
 
@@ -2548,13 +2597,16 @@ present(double now)
 	if (!pending || syncend || now < nextframe)
 		return;
 	pending = 0;
+	blink.cursor = 0; /* xdrawcursor arms it only on the live, visible screen */
 	draw();
 	XFlush(xw.dpy);
 	nextframe = now + interval;
-	if (!blinktimeout || !tattrset(ATTR_BLINK))
-		nextblink = 0;
-	else if (!nextblink)
-		nextblink = now + blinktimeout;
+	if (!blink.cursor) blink.cursoroff = 0;
+	blink.text = blinktimeout && tattrset(ATTR_BLINK);
+	if (!blink.text && !blink.cursor)
+		blink.due = 0;
+	else if (!blink.due)
+		blink.due = now + blinktimeout;
 }
 
 int
@@ -2623,8 +2675,8 @@ run(int ptyfd)
 	for (;;) {
 		now = nowms();
 		deadline = syncend ? syncend : pending ? nextframe : -1;
-		if (nextblink && (deadline < 0 || nextblink < deadline))
-			deadline = nextblink;
+		if (blink.due && (deadline < 0 || blink.due < deadline))
+			deadline = blink.due;
 		if (XPending(xw.dpy))
 			deadline = now;
 		timeout = NULL;
@@ -2687,10 +2739,13 @@ run(int ptyfd)
 		now = nowms();
 		if (syncend && now >= syncend)
 			syncend = 0;
-		if (nextblink && now >= nextblink) {
-			win.mode ^= MODE_BLINK;
-			tsetdirtattr(ATTR_BLINK);
-			nextblink = now + blinktimeout;
+		if (blink.due && now >= blink.due) {
+			if (blink.text) {
+				win.mode ^= MODE_BLINK;
+				tsetdirtattr(ATTR_BLINK);
+			}
+			if (blink.cursor) blink.cursoroff ^= 1;
+			blink.due = now + blinktimeout;
 			xrequestframe();
 		}
 		present(now);
@@ -2724,7 +2779,7 @@ main(int argc, char *argv[])
 {
 	xw.l = xw.t = 0;
 	xw.isfixed = False;
-	xsetcursor(cursorshape);
+	xresetcursor();
 
 	ARGBEGIN {
 	case 'a':
