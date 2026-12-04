@@ -72,6 +72,10 @@ typedef struct {
 
 typedef Glyph *Line;
 
+enum { URL_MAX = 2048 };
+int turlat(int, int, char [URL_MAX]);
+void turlopen(const char *, int);
+
 typedef union {
 	int i;
 	uint ui;

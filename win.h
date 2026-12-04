@@ -39,7 +39,6 @@ void xsettitle(char *);
 int xsetcursor(int);
 void xresetcursor(void);
 void xsetmode(int, unsigned int);
-void xsetpointermotion(int);
 void xsetclipboard(char *);
 int xstartdraw(int *, int);
 void xximspot(int, int);

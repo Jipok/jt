@@ -289,6 +289,28 @@ reflow_sizes(void)
 static void visible_reflow(void) { reflow(4); }
 static void history_reflow(void) { reflow(3); }
 
+static void
+visible_url(void)
+{
+	char uri[URL_MAX];
+	const char *want = "https://example.org/a(b)?x=1;y=2";
+	tnew(16, 4);
+	feed("(https://example.org/a(b)?x=1;y=2).\r\nEND");
+	CHECK(!turlat(0, 0, uri));
+	CHECK(turlat(1, 1, uri) && !strcmp(uri, want));
+	CHECK(!turlat(1, 2, uri));
+	feed("\r\nTAIL");
+	CHECK(term.hist.len == 1);
+	CHECK(turlat(1, 0, uri) && !strcmp(uri, want));
+	CHECK(thistoryscroll(1));
+	CHECK(turlat(1, 1, uri) && !strcmp(uri, want));
+	feed("\033[?1049h\033[Hhttp://example/\r\nnext\r\n\033[8mhttp://hidden");
+	CHECK(turlat(0, 0, uri) && !strcmp(uri, "http://example/"));
+	CHECK(!turlat(0, 1, uri) && !turlat(0, 2, uri));
+	feed("\033[4;1H\033[0mhttp://host/\320\277\321\203\321\202\321\214");
+	CHECK(!turlat(2, 3, uri)); /* never open just the ASCII prefix */
+}
+
 int
 main(int argc, char **argv)
 {
@@ -300,7 +322,7 @@ main(int argc, char **argv)
 		{"scrollback/viewport/eviction", scrollback, 0},
 		{"visible-reflow", visible_reflow, 1}, {"history-reflow", history_reflow, 1}, {"wide-reflow", reflow_wide, 1},
 		{"history-tail/braille", history_tail, 1},
-		{"underline/color", underline, 0},
+		{"underline/color", underline, 0}, {"visible-url", visible_url, 0},
 		{"mixed-size-history", reflow_sizes, 1}, {"styled-spans", reflow_spans, 1},
 		{"cursor/alt-reflow", reflow_cursor, 1}, {"history-anchor/selection", reflow_anchor, 1},
 	};

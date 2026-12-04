@@ -483,6 +483,62 @@ thistorybottom(void)
 	if (viewoffset()) thistoryscroll(-term.hist.offset);
 }
 
+/* Visible ASCII URI text can cross a soft wrap, but never an explicit newline. */
+static int
+urlchar(int64_t p, int saved)
+{
+	Glyph g = lineat(p / term.col - saved)[p % term.col];
+	if (g.u >= 128 && !(g.mode & ATTR_INVISIBLE)) return -1; /* do not open a truncated URI */
+	return g.u > ' ' && g.u < 127 && !(g.mode & ATTR_INVISIBLE) &&
+	       !strchr("\"'<>`\\^{}|", g.u) ? g.u : 0;
+}
+
+static int
+urlwrap(int64_t p, int saved)
+{
+	return lineat(p / term.col - saved)[term.col-1].mode & ATTR_WRAP;
+}
+
+int
+turlat(int x, int y, char s[URL_MAX])
+{
+	int saved = IS_SET(MODE_ALTSCREEN) ? 0 : term.hist.len;
+	int64_t hit = (int64_t)(y + saved - viewoffset()) * term.col + x;
+	int64_t first = hit, end = (int64_t)(saved + term.row) * term.col;
+	int n = 0;
+
+	if (!BETWEEN(x, 0, term.col-1) || !BETWEEN(y, 0, term.row-1) || urlchar(hit, saved) <= 0) return 0;
+	while (first && (first % term.col || urlwrap(first-1, saved)) && urlchar(first-1, saved) > 0) {
+		if (hit - --first >= URL_MAX) return 0;
+	}
+	for (int64_t p = first; p < end && (p == first || p % term.col || urlwrap(p-1, saved)); ++p) {
+		int c = urlchar(p, saved);
+		if (c < 0) return 0;
+		if (!c) break;
+		if (n + 1 == URL_MAX) return 0;
+		s[n++] = c;
+	}
+	s[n] = '\0';
+	for (int i = 0; i < n && first+i <= hit; ++i) {
+		if (i && !strchr("([=:,;", s[i-1])) continue;
+		int scheme = !strncmp(s+i, "https://", 8) ? 8 : !strncmp(s+i, "http://", 7) ? 7 : 0;
+		if (!scheme) continue;
+		int last = i+scheme, round = 0, square = 0;
+		for (; last < n; ++last) {
+			int c = s[last];
+			if ((c == ')' && --round < 0) || (c == ']' && --square < 0)) break;
+			round += c == '(';
+			square += c == '[';
+		}
+		while (last > i+scheme && strchr(".,:;!?", s[last-1])) --last;
+		if (last <= i+scheme || first+last <= hit || strchr("/?#", s[i+scheme])) return 0;
+		memmove(s, s+i, last-i);
+		s[last-i] = '\0';
+		return 1;
+	}
+	return 0;
+}
+
 int
 tlinelen(int y)
 {
@@ -806,6 +862,23 @@ newterm(const Arg *unused)
 	close(dir);
 }
 #endif
+
+void
+turlopen(const char *uri, int xfd)
+{
+	switch (fork()) {
+	case -1:
+		perror("st: forking xdg-open");
+		break;
+	case 0:
+		close(xfd);
+		close(cmdfd);
+		if (iofd > 2) close(iofd);
+		if (setsid() >= 0) execlp("xdg-open", "xdg-open", uri, (char *)NULL);
+		perror("st: starting xdg-open");
+		_exit(1);
+	}
+}
 
 void
 sigchld(int a)
@@ -1589,22 +1662,18 @@ tsetmode(int priv, int set, const int *args, int narg)
 				xsetmode(!set, MODE_HIDE);
 				break;
 			case 9:    /* X10 mouse compatibility mode */
-				xsetpointermotion(0);
 				xsetmode(0, MODE_MOUSE);
 				xsetmode(set, MODE_MOUSEX10);
 				break;
 			case 1000: /* 1000: report button press */
-				xsetpointermotion(0);
 				xsetmode(0, MODE_MOUSE);
 				xsetmode(set, MODE_MOUSEBTN);
 				break;
 			case 1002: /* 1002: report motion on button press */
-				xsetpointermotion(0);
 				xsetmode(0, MODE_MOUSE);
 				xsetmode(set, MODE_MOUSEMOTION);
 				break;
 			case 1003: /* 1003: enable all mouse motions */
-				xsetpointermotion(set);
 				xsetmode(0, MODE_MOUSE);
 				xsetmode(set, MODE_MOUSEMANY);
 				break;

@@ -36,7 +36,7 @@ def test(args,scene,rep):
     if os.getenv('BENCH_CLIENT_LIB'):env['LD_LIBRARY_PATH']=os.environ['BENCH_CLIENT_LIB']
     env['BENCH_HISTORY_LINES']=str(args.history_lines)
     env['BENCH_BULK_MIB']=str(args.bulk_mib)
-    p=None; conn=None; trace=None
+    p=None; conn=None; trace=None; linktmp=None
     try:
         if scene=='startup':
             from startup_st import measure
@@ -53,6 +53,10 @@ def test(args,scene,rep):
         if scene=='theme':
             from theme_st import load
             load('st.color1: #ff0000\nst.background: #101010\nst.borderpx: 7\n')
+        if scene=='links':
+            from links_st import opener
+            linktmp=tempfile.TemporaryDirectory(prefix='st-link-test-')
+            linklog=opener(env,linktmp.name,cred)
         if args.trace_flush:
             trace=tempfile.TemporaryFile()
             env['ST_BENCH_FLUSH_FD']=str(trace.fileno())
@@ -134,6 +138,12 @@ def test(args,scene,rep):
             check(conn,cred,env,cw,ch);conn.send(b'exit')
             if p.wait(4)!=0:raise RuntimeError('drop child exited unsuccessfully')
             return dict(type='trial',scene=scene,rep=rep,drop_verified=True)
+        if scene=='links':
+            from links_st import check
+            result=check(lib,conn,linklog,grid,cw,ch)
+            assert p.poll() is None, 'opener exit closed the terminal'
+            p.terminate();p.wait(4)
+            return dict(type='trial',scene=scene,rep=rep,**result)
         if scene=='keyboard':
             from keys_st import check
             results=check(lib,conn,args.require_kitty);conn.send(b'exit')
@@ -214,12 +224,13 @@ def test(args,scene,rep):
         server.close()
         if p and p.poll() is None:p.kill();p.wait()
         if trace:trace.close()
+        if linktmp:linktmp.cleanup()
         if scene=='theme':load('')
         lib.finish()
 
 def main():
     clean=os.getenv('BENCH_CLEAN_LATENCY')=='1'
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--binary',type=Path,required=True);ap.add_argument('--scenes',nargs='+',choices=SCENES+('cursor-contrast','hex-inline','newterm','cursor-blink','line-spacing','overhang-grid','overhang','wheel','clipboard','theme','underline-ink','underline-rows','file-drop','cyrillic-digit','shade-grid','round-frames','double-grid','frame-grid','braille-wave','cava-60','cava-120','keyboard','keyboard-apps','sync','bulk-log','bulk-input','history-input','history-subcell','history-drag','history-anchor'),default=['input','input-stream'] if clean else list(SCENES))
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--binary',type=Path,required=True);ap.add_argument('--scenes',nargs='+',choices=SCENES+('cursor-contrast','hex-inline','newterm','cursor-blink','line-spacing','overhang-grid','overhang','wheel','clipboard','theme','links','underline-ink','underline-rows','file-drop','cyrillic-digit','shade-grid','round-frames','double-grid','frame-grid','braille-wave','cava-60','cava-120','keyboard','keyboard-apps','sync','bulk-log','bulk-input','history-input','history-subcell','history-drag','history-anchor'),default=['input','input-stream'] if clean else list(SCENES))
     for k,v in [('width',2560),('height',1440),('hz',60),('repeat',3),('keys',50),('seed',42)]:ap.add_argument('--'+k,type=int,default=v)
     ap.add_argument('--frame-hz',type=int,default=120,help='terminal cap (ST_FRAME_HZ); 0 tests RandR auto, independent of producer Hz')
     ap.add_argument('--startup-style',choices=('regular','bold','italic','bolditalic'),default='regular',help='font used in the first visible shell prompt')

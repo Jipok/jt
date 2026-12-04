@@ -126,6 +126,13 @@ Copy the selected text to the clipboard selection.
 .TP
 .B Ctrl-Shift-v
 Paste from the clipboard selection.
+.SH LINKS
+Hold Ctrl over an ASCII http:// or https:// URL to show a hand pointer.
+Press the left mouse button with Ctrl to open the URL immediately using
+xdg-open. Drag without Ctrl to select text instead. When a program has
+enabled mouse reporting, use Ctrl-Shift-click to open a link locally.
+URLs may cross soft wraps, including in scrollback. Non-ASCII parts of a URL
+must be encoded. Hidden OSC 8 targets are not supported.
 .SH SCROLLBACK
 On the main screen the mouse wheel scrolls three rows per notch;
 Shift-PageUp and Shift-PageDown scroll by a page. Applications that enable

@@ -144,7 +144,7 @@ if __name__=='__main__':
     elif scene=='file-drop':
         from dnd_st import child
         child(sock)
-    elif scene in ('theme','keyboard','clipboard','wheel'):
+    elif scene in ('theme','keyboard','clipboard','wheel','links'):
         from keys_st import key_child
         key_child(sock)
     elif scene.startswith('cava-'):

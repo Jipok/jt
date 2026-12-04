@@ -43,6 +43,9 @@ python3 xserver.py xvfb --no-randr --suite st -- --binary ../st --scenes cell-12
 python3 xserver.py xvfb --suite st -- --binary ../st --real-cava --verify-screen --seconds 3 --repeat 2 --keys 40
 # Protocol smoke, not a speed score: actual bytes from AD01 with both layout orders.
 python3 xserver.py xvfb --suite st -- --binary ../st --scenes keyboard --repeat 1
+# URL gestures, wrapped URLs in history, mouse reporting and cursor images (python-xlib, XFIXES).
+# The opener in this test records arguments instead of launching a browser.
+python3 xserver.py xvfb --suite st -- --binary ../st --scenes links --width 180 --height 128 --repeat 1
 # Feature gate (new fork only): pixel hold, adjacent synchronized blocks, watchdog and DECRQM.
 python3 xserver.py xvfb --suite st -- --binary ../st --scenes sync --repeat 2
 # Strict Kitty Keyboard: flags, actual repeat/release, modifiers and XIM text for ordinary keys.

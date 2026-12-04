@@ -261,6 +261,10 @@ paintreset(int cols, int rows)
 static XWindow xw;
 static XSelection xsel;
 static TermWindow win;
+static struct {
+	Cursor hand;
+	int pointing, ctrl, consumed;
+} url;
 
 /* Font Ring Cache */
 enum {
@@ -505,6 +509,58 @@ mouseaction(XEvent *e, uint release)
 	return 0;
 }
 
+static int
+urlhit(int x, int y, uint state, char uri[URL_MAX])
+{
+	x -= win.ox;
+	y -= win.oy;
+	return !xsyncactive() &&
+	       match(ControlMask, state & ~forcemousemod) &&
+	       (!IS_SET(MODE_MOUSE) || (state & forcemousemod)) &&
+	       BETWEEN(x, 0, win.tw - 1) && BETWEEN(y, 0, win.th - 1) &&
+	       turlat(x / win.cw, y / win.ch, uri);
+}
+
+static void
+linkcursor(int pointing)
+{
+	if (url.pointing == pointing)
+		return;
+	if (pointing && !url.hand)
+		url.hand = XCreateFontCursor(xw.dpy, XC_hand2);
+	XDefineCursor(xw.dpy, xw.win, pointing ? url.hand : xw.attrs.cursor);
+	url.pointing = pointing;
+}
+
+static void
+linkevents(int ctrl)
+{
+	long mask = xw.attrs.event_mask;
+
+	url.ctrl = ctrl && IS_SET(MODE_FOCUSED);
+	MODBIT(xw.attrs.event_mask, IS_SET(MODE_MOUSEMANY) || url.ctrl, PointerMotionMask);
+	if (mask != xw.attrs.event_mask)
+		XChangeWindowAttributes(xw.dpy, xw.win, CWEventMask, &xw.attrs);
+}
+
+static void
+linkpoll(void)
+{
+	Window root, child;
+	int rx, ry, x, y;
+	uint state;
+	char uri[URL_MAX];
+
+	if (!IS_SET(MODE_FOCUSED) ||
+	    !XQueryPointer(xw.dpy, xw.win, &root, &child, &rx, &ry, &x, &y, &state)) {
+		linkevents(0);
+		linkcursor(0);
+		return;
+	}
+	linkevents((state & ControlMask) != 0);
+	linkcursor(!(state & Button1Mask) && urlhit(x, y, state, uri));
+}
+
 void
 bpress(XEvent *e)
 {
@@ -530,6 +586,15 @@ bpress(XEvent *e)
 		return;
 
 	if (btn == Button1) {
+		char uri[URL_MAX];
+		linkcursor(0);
+		if (urlhit(e->xbutton.x, e->xbutton.y, e->xbutton.state, uri)) {
+			/* Don't report a release or drag for a press handled here. */
+			buttons &= ~1;
+			url.consumed = 1;
+			turlopen(uri, XConnectionNumber(xw.dpy));
+			return;
+		}
 		/*
 		 * If the user clicks below predefined timeouts specific
 		 * snapping behaviour is exposed.
@@ -745,6 +810,12 @@ brelease(XEvent *e)
 	if (1 <= btn && btn <= 11)
 		buttons &= ~(1 << (btn-1));
 
+	if (btn == Button1 && url.consumed) {
+		url.consumed = 0;
+		if (url.ctrl)
+			linkpoll();
+		return;
+	}
 	if (IS_SET(MODE_MOUSE) && !(e->xbutton.state & forcemousemod)) {
 		mousereport(e);
 		return;
@@ -759,12 +830,20 @@ brelease(XEvent *e)
 void
 bmotion(XEvent *e)
 {
-	if (IS_SET(MODE_MOUSE) && !(e->xbutton.state & forcemousemod)) {
+	char uri[URL_MAX];
+
+	if (url.consumed)
+		return;
+	linkevents((e->xmotion.state & ControlMask) != 0);
+	if (IS_SET(MODE_MOUSE) && !(e->xmotion.state & forcemousemod)) {
+		linkcursor(0);
 		mousereport(e);
 		return;
 	}
-
-	mousesel(e, 0);
+	if (e->xmotion.state & Button1Mask)
+		mousesel(e, 0);
+	else
+		linkcursor(IS_SET(MODE_FOCUSED) && urlhit(e->xmotion.x, e->xmotion.y, e->xmotion.state, uri));
 }
 
 /* Move the published pixels without drawing pending PTY output. The GC
@@ -808,6 +887,8 @@ cresize(int width, int height)
 		win.ox = ox;
 		win.oy = oy;
 		xximspot(xw.ime.col, xw.ime.row);
+		if (url.ctrl)
+			linkpoll();
 		return;
 	}
 	win.ox = ox;
@@ -1340,7 +1421,6 @@ xinit(int cols, int rows)
 	XChangeWindowAttributes(xw.dpy, xw.win,
 			CWBackPixel | CWBorderPixel | CWBitGravity | CWEventMask | CWColormap | CWCursor,
 			&xw.attrs);
-	XFreeCursor(xw.dpy, xw.attrs.cursor);
 	if (parent != root)
 		XReparentWindow(xw.dpy, xw.win, parent, xw.l, xw.t);
 
@@ -2224,6 +2304,8 @@ xfinishdraw(const int *dirty, int rows)
 	XSetForeground(xw.dpy, dc.gc,
 			dc.col[IS_SET(MODE_REVERSE)?
 				defaultfg : defaultbg].pixel);
+	if (url.ctrl)
+		linkpoll();
 }
 
 void
@@ -2269,17 +2351,14 @@ unmap(XEvent *ev)
 }
 
 void
-xsetpointermotion(int set)
-{
-	MODBIT(xw.attrs.event_mask, set, PointerMotionMask);
-	XChangeWindowAttributes(xw.dpy, xw.win, CWEventMask, &xw.attrs);
-}
-
-void
 xsetmode(int set, unsigned int flags)
 {
 	int mode = win.mode;
 	MODBIT(win.mode, set, flags);
+	if (url.ctrl && ((win.mode ^ mode) & MODE_MOUSE))
+		linkpoll();
+	else if ((win.mode ^ mode) & MODE_MOUSEMANY)
+		linkevents(0);
 	if ((win.mode & MODE_REVERSE) != (mode & MODE_REVERSE)) {
 		memset(paint.safe, 0, paint.rows);
 		redraw();
@@ -2336,6 +2415,7 @@ focus(XEvent *ev)
 		if (xw.ime.xic)
 			XSetICFocus(xw.ime.xic);
 		win.mode |= MODE_FOCUSED;
+		linkpoll();
 		xseturgency(0);
 		if (IS_SET(MODE_FOCUS))
 			ttywrite("\033[I", 3, 0);
@@ -2344,6 +2424,7 @@ focus(XEvent *ev)
 		if (xw.ime.xic)
 			XUnsetICFocus(xw.ime.xic);
 		win.mode &= ~MODE_FOCUSED;
+		linkpoll();
 		if (IS_SET(MODE_FOCUS))
 			ttywrite("\033[O", 3, 0);
 	}
@@ -2567,11 +2648,13 @@ cmessage(XEvent *e)
 	if (e->xclient.message_type == xw.xembed && e->xclient.format == 32) {
 		if (e->xclient.data.l[1] == XEMBED_FOCUS_IN) {
 			win.mode |= MODE_FOCUSED;
+			linkpoll();
 			xseturgency(0);
 		} else if (e->xclient.data.l[1] == XEMBED_FOCUS_OUT) {
 			hexcancel();
 			kittyfocus(NULL);
 			win.mode &= ~MODE_FOCUSED;
+			linkpoll();
 		}
 	} else if (e->xclient.data.l[0] == xw.wmdeletewin) {
 		ttyhangup();
@@ -2712,7 +2795,7 @@ run(int ptyfd)
 	} while (ev.type != MapNotify);
 
 #ifdef __OpenBSD__
-	if (pledge("stdio rpath tty proc", NULL) == -1)
+	if (pledge("stdio rpath tty proc exec", NULL) == -1)
 		die("pledge\n");
 #endif
 	cresize(w, h);
@@ -2772,13 +2855,18 @@ run(int ptyfd)
 				kittyfocus(ev.xkeymap.key_vector);
 			} else if (ev.type == KeyPress || ev.type == KeyRelease) {
 				int action = kittyaction(&ev.xkey);
+				KeySym mod = XkbKeycodeToKeysym(xw.dpy, ev.xkey.keycode, XkbGroupForCoreState(ev.xkey.state), 0);
+				if (mod == XK_Control_L || mod == XK_Control_R ||
+				    ((ev.xkey.state & ControlMask) && IsModifierKey(mod)))
+					linkpoll();
 				/* Local hex input precedes XIM; close any presses already sent to the PTY. */
 				if (action && !hexkey(&ev.xkey, action) &&
 				    (!XFilterEvent(&ev, None) || action == KEY_RELEASE))
 					kpress(&ev.xkey, action);
 			} else if (ev.type < LASTEvent && !XFilterEvent(&ev, None) && handler[ev.type]) {
 				handler[ev.type](&ev);
-				if (ev.type != Expose && ev.type != ConfigureNotify)
+				if (ev.type != Expose && ev.type != ConfigureNotify &&
+				    (ev.type != MotionNotify || (ev.xmotion.state & Button1Mask)))
 					xrequestframe();
 			}
 		}
