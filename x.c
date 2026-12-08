@@ -552,7 +552,16 @@ bpress(XEvent *e)
 	struct timespec now;
 	int snap;
 
-	if (IS_SET(MODE_MOUSE) && !(e->xbutton.state & forcemousemod)) {
+	/* A local drag keeps the wheel even after the force-selection modifier
+	 * is released. Re-anchor its moving end to the newly visible row. */
+	if ((btn == Button4 || btn == Button5) &&
+	    (e->xbutton.state & Button1Mask) && !(buttons & 1) && !url.consumed) {
+		if (thistoryscroll(btn == Button4 ? 3 : -3))
+			mousesel(e, 0);
+		return;
+	}
+
+	if (IS_SET(MODE_MOUSE) && ((buttons & 1) || !(e->xbutton.state & forcemousemod))) {
 		if (BETWEEN(btn, 1, 11))
 			buttons |= 1 << (btn-1);
 		mousereport(e);

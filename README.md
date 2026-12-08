@@ -109,6 +109,7 @@ sudo pacman -S --needed base-devel pkgconf libx11 libxft libxrender \
 | `Ctrl+Shift+V` | Send `Ctrl+V` to the foreground program |
 | `Middle click` / `Ctrl+Shift+Y` / `Shift+Insert` | Paste from `PRIMARY` selection |
 | `Alt + drag` | Rectangular selection |
+| `Wheel` while dragging a selection | Scroll history and extend the selection |
 | `Wheel` / `Shift+PageUp`, `Shift+PageDown` | Scroll history (`Shift+Wheel` when an app captures the mouse) |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom font in / out / reset |
 | `Super+Shift+Enter` | New `jt` window in the foreground shell's working directory (Linux) |
